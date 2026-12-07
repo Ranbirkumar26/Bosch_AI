@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 
@@ -30,10 +31,10 @@ METRIC_FEATURES = [("mem", "memory at {v:,.0f}% of its limit"), ("mem_slope", "m
 LOG_SCALE = {"lat_now", "lat_slope"}
 
 
-def read_run(run):
-    """-> (per-second table, application log lines, failure second or None, failure description)."""
+def table_of(lines):
+    """service output lines -> (per-second table, application log lines). Used for recorded files and for the live stream."""
     metrics, logs = [], []
-    for n, line in enumerate((LAB / run["file"]).read_text(encoding="utf-8").splitlines(), 1):
+    for n, line in enumerate(lines, 1):
         if m := M_LINE.match(line):
             metrics.append((int(float(m[1])), float(m[2]), float(m[3])))
         elif m := L_LINE.match(line):
@@ -52,6 +53,13 @@ def read_run(run):
     idx = t.index
     t["lat"] = pd.Series(lat, dtype=float).reindex(idx).ffill().fillna(25)
     t["warn_n"], t["err_n"] = pd.Series(warns, dtype=float).reindex(idx).fillna(0), pd.Series(errs, dtype=float).reindex(idx).fillna(0)
+    return t, logs
+
+
+def read_run(run, folder=LAB):
+    """-> (per-second table, application log lines, failure second or None, failure description)."""
+    t, logs = table_of((folder / run["file"]).read_text(encoding="utf-8").splitlines())
+    idx = t.index
     fail, what = None, None
     slow = (t.lat > SLO_MS).rolling(3).sum() >= 3
     if slow.any():
@@ -194,24 +202,41 @@ def replay(test, model, names):
     return out
 
 
-def main():
-    runs = json.load(open(LAB / "runs.json"))
+def load_runs(folder):
+    path = folder / "runs.json"
     data = []
-    for run in runs:
-        t, logs, fail, what = read_run(run)
+    for run in json.load(open(path)) if path.exists() else []:
+        t, logs, fail, what = read_run(run, folder)
         f = features(t)
         secs = f.index.values
         y = ((fail is not None) & (secs >= (fail or 0) - HORIZON) & (secs < (fail or 0))).astype(int)
         ok = (secs < (fail if fail is not None else 10 ** 9)) & (secs >= 8)               # only before any failure
         data.append(dict(run, t=t, f=f, logs=logs, fail=fail, what=what, y=y, ok=ok))
+    return data
+
+
+# extra tests of the SAME frozen model: nothing about it is changed for them
+EXTRA = [("lab_quiet", "Quiet laptop (2 containers at once)"), ("lab_catalog", "A second service shape, never trained on")]
+
+
+def main():
+    runs = json.load(open(LAB / "runs.json"))
+    data = load_runs(LAB)
     names = LOG_FEATURES + METRIC_FEATURES
     dev, new = [r for r in data if r["seed"] <= 8], [r for r in data if r["seed"] > 8]
+    extra = []
     if new:   # headline = runs made AFTER the features and alarm rule were fixed: train 1-6, threshold on 7-8, test 9+
         parts = {"train": [r for r in dev if r["seed"] <= 6], "val": [r for r in dev if r["seed"] > 6], "test": new}
         logs_only = summarise(evaluate(parts, LOG_FEATURES))
         raw = evaluate(parts, names)
         both, alarms = summarise(raw), raw[1]
         replays = replay(new, raw[0]["model"], names)
+        joblib.dump(raw[0]["model"], ROOT / "outputs" / "models" / "lab.joblib")          # what the live agent uses
+        for folder, label in EXTRA:
+            if more := load_runs(ROOT / "data" / folder):
+                other = dict(parts, test=more)
+                extra.append(dict(name=label, runs=len(more), logs_only=summarise(evaluate(other, LOG_FEATURES)),
+                                  logs_plus_metrics=summarise(evaluate(other, names))))
         split = f"fresh test: {len(new)} runs made after the design was fixed; trained on the earlier {len(dev)}"
     else:
         logs_only, _ = cross_validate(dev, LOG_FEATURES)
@@ -249,7 +274,7 @@ def main():
             actions=R.recommend(ev, driver=driver, probability=p, level=level)))
     metrics = dict(unit="container x second", target=f"failure within the next {HORIZON} seconds", data="REAL container readings, faults injected on purpose",
                    split=split, runs=len(runs), base_rate=None,
-                   logs_only=logs_only, logs_plus_metrics=both, model=both,
+                   logs_only=logs_only, logs_plus_metrics=both, model=both, extra_tests=extra,
                    memory_eta_median_error_s=float(np.median(eta_err)) if eta_err else None,
                    lead_time=dict(failures=both["failures"], warned_before=both["warned_before"], median_seconds=both["median_lead_s"]))
     json.dump(dict(dataset="Lab", validated=True, metrics=metrics, forecasts=forecasts, threshold=None, replay=replays,
@@ -260,6 +285,10 @@ def main():
         print(f"\n{name}: precision {m['precision']} recall {m['recall']} PR-AUC {m['pr_auc']} | warned before {m['warned_before']}/{m['failures']} "
               f"(median {m['median_lead_s']} s) | false alarms in healthy runs {m['healthy_runs_with_false_alarm']}")
         print("  by fault:", m["by_fault"])
+    for x in extra:
+        m = x["logs_plus_metrics"]
+        print(f"\n{x['name']} ({x['runs']} runs): warned {m['warned_before']}/{m['failures']}, precision {m['precision']}, "
+              f"false alarms in healthy runs {m['healthy_runs_with_false_alarm']} | logs only: {x['logs_only']['warned_before']}/{x['logs_only']['failures']}")
     print("\nmemory time-to-full median error (s):", metrics["memory_eta_median_error_s"])
 
 

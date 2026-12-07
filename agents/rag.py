@@ -52,6 +52,43 @@ def terms(q):
     return [w for w in re.findall(r"[a-z]{3,}", q.lower()) if w not in STOP and w not in ("openstack", "hdfs", "bgl")]
 
 
+MARK = ("\u0002", "\u0003")                     # highlight markers that cannot occur in a log line
+
+
+def search(words, ds, es, size=5):
+    """full-text search in Elasticsearch: best line per distinct message type, matched words reported.
+    -> list of hits, or None when Elasticsearch cannot be reached."""
+    if not words:
+        return []
+    r = es("/logs/_search", {
+        "size": size, "collapse": {"field": "EventTemplate.kw"},
+        "query": {"bool": {"filter": [{"term": {"dataset": ds}}],
+                           "must": {"multi_match": {"query": " ".join(words), "fields": ["content^2", "EventTemplate"], "fuzziness": "AUTO"}},
+                           "should": {"terms": {"severity": BAD, "boost": 2}}}},
+        "highlight": {"fields": {"content": {"number_of_fragments": 0}}, "pre_tags": [MARK[0]], "post_tags": [MARK[1]]}})
+    if r is None:
+        return None
+    out = []
+    for h in r["hits"]["hits"]:
+        d = h["_source"]
+        marked = " ".join(h.get("highlight", {}).get("content", []))
+        out.append(dict(file=d["file"], lineStart=d["lineNumber"], lineEnd=d["lineNumber"], severity=d.get("severity"),
+                        service=d.get("service"), text=d["content"][:220],
+                        marks=sorted(set(re.findall(MARK[0] + "(.*?)" + MARK[1], marked)))))
+    return out
+
+
+def with_search(q, ds, res, es, finding=None):
+    """add what full-text search finds for the question (or, if it names nothing searchable, for the problem itself)."""
+    words = terms(q)
+    if not words and finding:
+        words = terms(" ".join(d["template"] for d in finding["xai"]["drivers"][:2]))[:8]
+    hits = search(words, ds, es)
+    res["searched"] = dict(words=words, available=hits is not None)
+    res["matches"] = hits or []
+    return res
+
+
 def asked_day(q, findings):
     """-> (date string or None, note). The logs are old, so 'yesterday' means the latest day that has a problem."""
     days = sorted({f["window_start"][:10] for f in findings})
@@ -138,14 +175,14 @@ def answer(q, selected, es, frame, summary, llm):
         return count(q, ds, base, es, frame)
     s, df = summary(ds), frame(ds)
     if kind == "recurring":
-        res = recurring(q, ds, base, df)
+        res = with_search(q, ds, recurring(q, ds, base, df), es)
     else:
         day, note = asked_day(q, [f for f in s["findings"] if f["type"] != "normal_spike"])
         f = pick(q, s["findings"], day)
         if f is None:
             return dict(base, source="Log Analysis Agent", answer=f"I found no flagged problem in {ds}" + (f" on {day}." if day and day != "none" else " for that date."),
                         parts=[])
-        res = similar(f, s, base) if kind == "similar" else why(f, df, s, base, kind)
+        res = with_search(q, ds, similar(f, s, base) if kind == "similar" else why(f, df, s, base, kind), es, f)
         if note:
             res["parts"].insert(0, dict(title="Which day", text=note))
     return plain_words(q, res, llm)
@@ -270,7 +307,7 @@ def check(raw, facts):
 
 def plain_words(q, res, llm):
     facts = "\n".join([res["answer"]] + [f"{p['title']}: {p['text']}" for p in res["parts"]] +
-                      [sanitize(c["text"])[0] for c in res["citations"]])
+                      [sanitize(c["text"])[0] for c in res["citations"] + res.get("matches", [])])
     user = f"Question: {sanitize(q, 300)[0]}\n<facts>\n{facts}\n</facts>"
     text, source = llm.chain_call(SYSTEM, user, lambda raw: check(raw, facts))
     if text:

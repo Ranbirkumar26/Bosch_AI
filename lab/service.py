@@ -18,6 +18,10 @@ START = time.monotonic()
 now = lambda: time.monotonic() - START
 fault_at = rng.uniform(25, 55)
 jobs, done, hold = queue.Queue(), [], []
+# a second workload shape, never used for training: more, cheaper requests on a bigger memory footprint
+PROFILE = os.environ.get("PROFILE", "orders")
+RATE, COST_MS, BASE_MB = (14, 0.005, 60) if PROFILE == "catalog" else (6, 0.012, 0)
+baseline = bytearray(os.urandom(1024)) * (BASE_MB * 1024)
 
 
 def log(level, msg):
@@ -33,7 +37,7 @@ def work(n):
 
 t0 = time.perf_counter()
 work(300_000)
-ITER = max(int(300_000 * 0.012 / (time.perf_counter() - t0)), 20_000)      # about 12 ms of CPU per request on this machine
+ITER = max(int(300_000 * COST_MS / (time.perf_counter() - t0)), 10_000)     # about COST_MS of CPU per request on this machine
 
 
 def cg(name):
@@ -60,7 +64,7 @@ def sampler():
 def arrivals():
     while True:
         jobs.put(now())
-        time.sleep(rng.expovariate(6))
+        time.sleep(rng.expovariate(RATE))
 
 
 def dependency_ms():

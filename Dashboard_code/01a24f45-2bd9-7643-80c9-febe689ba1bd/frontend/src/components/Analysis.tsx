@@ -31,7 +31,7 @@ type Analysis = {
 };
 type Tool = { name: string; status: string; documents?: number | null };
 type Model = { owner: string; model: string; data: string; task: string; precision: number; recall: number; f1: number; note: string };
-type Answer = { answer: string; source: string; written_by?: string; dataset: string; dataset_reason: string; parts: { title: string; text: string }[]; citations: Cite[] };
+type Answer = { answer: string; source: string; written_by?: string; dataset: string; dataset_reason: string; parts: { title: string; text: string }[]; citations: Cite[]; matches?: (Cite & { marks: string[] })[]; searched?: { words: string[]; available: boolean } };
 
 const names: Record<DatasetId, string> = { hdfs: "HDFS", openstack: "OpenStack", bgl: "BGL" };
 const color = { High: "var(--danger)", Medium: "var(--warn)", Info: "var(--muted)" };
@@ -237,6 +237,13 @@ export function AskLogs({ dataset }: { dataset: DatasetId }) {
           <div className="my-1 text-xs text-[var(--muted)]">dataset {r.dataset} ({r.dataset_reason}) · facts: {r.source} · short answer worded by {r.written_by}</div>
           {r.citations.length ? <div className="text-xs font-bold uppercase text-[var(--muted)]">Evidence lines</div> : null}
           {r.citations.map((c) => <Line c={c} key={`${c.file}:${c.lineStart}`} />)}
+          {r.searched ? (
+            <div className="mt-2">
+              <div className="text-xs font-bold uppercase text-[var(--accent)]">Found by Elasticsearch full-text search{r.searched.words.length ? `: ${r.searched.words.join(", ")}` : ""}</div>
+              {!r.searched.available ? <div className="text-xs" style={{ color: "var(--warn)" }}>Elasticsearch is not reachable, so no search was done.</div>
+                : r.matches?.length ? r.matches.map((c) => <Line c={c} words={c.marks} key={`${c.file}:${c.lineStart}`} />) : <div className="text-xs">no matching lines</div>}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </Section>
@@ -252,12 +259,32 @@ type Diag = {
 type Trust = { agent: string; skill: number; used: boolean };
 const groups: Record<DatasetId, string[]> = { hdfs: ["hdfs"], openstack: ["openstack", "openstack_synth"], bgl: ["bgl"] };
 
+type Card = {
+  ran_at?: string; scores?: { name: string; score: number; baseline: number | null; dropped: boolean }[];
+  human?: Record<string, { confirmed: number; false_alarm: number }>; drift?: { data: string; drifted: boolean; reasons: string[] } | null;
+};
+
+function Scorecard() {
+  const c = useApi<Card>("/api/scorecard");
+  if (!c?.scores) return null;
+  const down = c.scores.filter((s) => s.dropped);
+  return (
+    <div className={`${inner} mb-3 text-sm`}>
+      <b>Grader ({c.ran_at}):</b> {c.scores.length} scores checked, <b style={{ color: down.length ? "var(--danger)" : "var(--accent)" }}>{down.length} below baseline</b>
+      {down.length ? `: ${down.map((s) => `${s.name} ${s.score} (was ${s.baseline})`).join(", ")}` : ""}.
+      <div className="mt-1"><b>Drift:</b> {c.drift ? (c.drift.drifted ? <span style={{ color: "var(--warn)" }}>{c.drift.reasons.join("; ")}. A person should consider retraining.</span> : "none seen") : "not checked"} <span className="text-xs text-[var(--muted)]">({c.drift?.data})</span></div>
+      <div className="mt-1 text-xs">Human reviews: {Object.entries(c.human ?? {}).map(([k, v]) => `${k} ${v.confirmed} confirmed, ${v.false_alarm} false alarm`).join(" · ") || "none yet"}. The grader flags; it does not retrain.</div>
+    </div>
+  );
+}
+
 export function Evaluator({ dataset }: { dataset: DatasetId }) {
   const data = useApi<{ trust: Trust[]; diagnoses: Diag[] }>("/api/diagnoses");
   if (!data) return null;
   const shown = groups[dataset].flatMap((g) => data.diagnoses.filter((d) => d.dataset === g).slice(0, g === "openstack_synth" ? 3 : 4));
   return (
     <Section title="Evaluator Agent: diagnoses" hint="first version: weighs agents by test results, never mixes datasets, cites lines">
+      <Scorecard />
       <div className="mb-3 flex flex-wrap gap-2 text-xs">
         {data.trust.map((t) => (
           <span className={inner} key={t.agent} style={{ opacity: t.used ? 1 : 0.55 }}>
@@ -299,8 +326,9 @@ type LabScore = {
   precision: number; recall: number; warned_before: number; failures: number; median_lead_s: number | null; healthy_runs_with_false_alarm: string;
   by_fault: Record<string, { failures: number; warned: number; median_lead_s: number | null }>; alarmed_before_fault_began: number;
 };
+type Extra = { name: string; runs: number; logs_only: LabScore; logs_plus_metrics: LabScore };
 
-function LabCompare({ a, b, eta }: { a: LabScore; b: LabScore; eta?: number | null }) {
+function LabCompare({ a, b, eta, extra = [] }: { a: LabScore; b: LabScore; eta?: number | null; extra?: Extra[] }) {
   const row = (name: string, m: LabScore) => (
     <tr className="border-t border-[var(--line)]" key={name}>
       <td className="px-2 py-1 font-bold">{name}</td><td className="px-2">{m.warned_before} of {m.failures}</td><td className="px-2">{m.median_lead_s ?? "-"} s</td>
@@ -311,7 +339,7 @@ function LabCompare({ a, b, eta }: { a: LabScore; b: LabScore; eta?: number | nu
     <div className="mt-2 overflow-x-auto text-sm">
       <table className="w-full border-collapse text-left">
         <thead className="text-xs uppercase text-[var(--muted)]"><tr>{["Same runs", "Warned before failure", "Typical warning time", "Precision", "Recall", "False alarms in healthy runs", "Alarmed before the fault began (false)"].map((h) => <th className="px-2" key={h}>{h}</th>)}</tr></thead>
-        <tbody>{row("Logs only", a)}{row("Logs + CPU and memory", b)}</tbody>
+        <tbody>{row("Logs only", a)}{row("Logs + CPU and memory", b)}{extra.map((x) => row(`Same model: ${x.name}, ${x.runs} runs`, x.logs_plus_metrics))}</tbody>
       </table>
       <div className="mt-2 text-xs">By fault (logs only → with CPU/memory): {Object.keys(b.by_fault).map((k) => `${k.replaceAll("_", " ")} ${a.by_fault[k]?.warned ?? 0}/${a.by_fault[k]?.failures ?? 0} → ${b.by_fault[k].warned}/${b.by_fault[k].failures}`).join(" · ")}{eta != null ? ` · memory-full time estimate off by about ${Math.round(eta)} s` : ""}</div>
     </div>
@@ -323,7 +351,7 @@ type Risk = {
   metrics: null | {
     model: { precision: number; recall: number; pr_auc: number }; base_rate: number | null; came_true_by_tier?: Record<string, string>;
     lead_time: { bursts_started?: number; failures?: number; warned_before: number; median_hours?: number; median_minutes?: number; median_seconds?: number; warned_while_quiet?: number };
-    logs_only?: LabScore; logs_plus_metrics?: LabScore; memory_eta_median_error_s?: number | null;
+    logs_only?: LabScore; logs_plus_metrics?: LabScore; memory_eta_median_error_s?: number | null; extra_tests?: Extra[];
   };
 };
 type Incident = {
@@ -412,7 +440,7 @@ export function RiskForecast({ dataset }: { dataset: DatasetId }) {
         <>
           <div className={`${inner} mb-2 text-sm`} style={{ borderColor: r.validated ? undefined : "var(--warn)" }}>
             {r.note}
-            {m?.logs_only && m.logs_plus_metrics ? <LabCompare a={m.logs_only} b={m.logs_plus_metrics} eta={m.memory_eta_median_error_s} /> : m ? (
+            {m?.logs_only && m.logs_plus_metrics ? <LabCompare a={m.logs_only} b={m.logs_plus_metrics} eta={m.memory_eta_median_error_s} extra={m.extra_tests} /> : m ? (
               <div className="mt-1 text-xs text-[var(--muted)]">
                 Unseen-data score: precision {Math.round(m.model.precision * 100)}%, recall {Math.round(m.model.recall * 100)}%{m.base_rate != null ? ` (failures are ${(m.base_rate * 100).toFixed(2)}% of cases)` : ""}.
                 Warned before {m.lead_time.warned_before} of {m.lead_time.bursts_started ?? m.lead_time.failures} failures
@@ -470,11 +498,11 @@ export function Incidents({ dataset }: { dataset: DatasetId }) {
   const [src, setSrc] = useState("");
   useEffect(() => setSrc(""), [dataset]);
   const name = src || names[dataset];
-  const d = useApi<{ incidents: Incident[]; check: { incidents: number; root_cause_correct: number; grouped_into_one: number } | null }>(`/api/incidents/${name}`);
+  const d = useApi<{ incidents: Incident[]; check: { incidents: number; root_cause_correct: number; grouped_into_one: number; dependencies?: { learned: { link: string; requests: number }[]; declared_not_in_logs: string[]; learned_only: { incidents: number; root_cause_correct: number; grouped_into_one: number } } } | null }>(`/api/incidents/${name}`);
   return (
     <Section title="Incidents: Correlation Agent" hint="related alarms grouped; arrows show what followed what, not proven cause">
       <Pick value={name} options={[names[dataset], "Synthetic"]} onPick={setSrc} />
-      {d?.check && name === "Synthetic" ? <div className="mb-2 text-xs text-[var(--muted)]">Checked on scripted failures: {d.check.grouped_into_one} of {d.check.incidents} grouped correctly, root cause right {d.check.root_cause_correct} of {d.check.incidents}.</div> : null}
+      {d?.check && name === "Synthetic" ? <div className="mb-2 text-xs text-[var(--muted)]">Checked on scripted failures: {d.check.grouped_into_one} of {d.check.incidents} grouped correctly, root cause right {d.check.root_cause_correct} of {d.check.incidents}.{d.check.dependencies ? ` Service links found in real logs: ${d.check.dependencies.learned.map((l) => `${l.link} (${l.requests.toLocaleString("en-US")} requests)`).join(", ")}; declared by us, not seen: ${d.check.dependencies.declared_not_in_logs.join(", ")}. With found links only: root cause right ${d.check.dependencies.learned_only.root_cause_correct} of ${d.check.dependencies.learned_only.incidents}, grouped ${d.check.dependencies.learned_only.grouped_into_one}.` : ""}</div> : null}
       <div className="grid gap-2">
         {(d?.incidents ?? []).slice(0, 5).map((x, i) => (
           <details className={inner} key={x.id} open={i === 0}>
@@ -671,6 +699,7 @@ function RealStory() {
         {i ? <div className="text-sm">{i.summary} <b>Could mean:</b> {i.meaning} <b>Root-cause candidate:</b> {i.root_cause} ({i.root_cause_note}). <b>Found by:</b> {i.agents.join(" + ")}.</div> : <div className="text-sm">{s.incident.missing}</div>}
         {s.incident.agreed.length ? <div className="mt-1 text-xs"><b>Elsewhere this week, {s.incident.agreed.length} incidents were seen by both the Log Analysis Agent and model D</b>, for example: {s.incident.agreed[0]}</div> : null}
       </StoryCard>
+      <Cascade />
       <StoryCard n={4} title="Risk prediction" agent={s.prediction.agent}>
         <div className="text-sm"><b style={{ color: tierColor[f.tier] }}>{f.tier.toUpperCase()} RISK</b> · chance {Math.round((f.probability ?? 0) * 100)}% of another failure in the {f.horizon}. <b>Why:</b> {f.why.map((w) => w.text).join("; ")}.</div>
         <div className="mt-1 text-xs" style={{ color: "var(--warn)" }}>Be careful: errors were already loud when this was raised, so it predicts that trouble continues. On BGL, precision is only {(s.prediction.metrics.precision * 100).toFixed(1)}% and High-risk forecasts came true {s.prediction.metrics.came_true_by_tier.High}.</div>
@@ -687,19 +716,91 @@ function RealStory() {
   );
 }
 
+type LiveState = {
+  run: number; kafka: boolean; kind?: string; lines?: string[]; finished?: boolean; oom_killed?: boolean; exit_code?: number;
+  findings?: { s: number; what: string }[]; risk?: { s: number; risk: number; mem: number; cpu: number; threshold: number; alarm: boolean; why?: string[] }[];
+  incident?: { alarms: number; agents: string[]; first: string } | null; actions?: Action[];
+};
+
+function LiveKafka() {
+  const [d, setD] = useState<LiveState | null>(null);
+  useEffect(() => {
+    let on = true;
+    const load = () => fetch("/api/live").then((r) => (r.ok ? r.json() : null)).then((x) => on && x && setD(x)).catch(() => {});
+    void load();
+    const t = setInterval(load, 1000);
+    return () => { on = false; clearInterval(t); };
+  }, []);
+  const how = <div className="text-sm">Start a run in a terminal: <code>python agents/live.py memory_leak</code></div>;
+  if (!d) return <div className={inner}>Connecting…</div>;
+  if (!d.kafka) return <div className={inner}>Kafka is not running. Start it: <code>cd pipeline; docker compose --env-file ../.env up -d kafka</code></div>;
+  if (!d.run) return <div className={inner}>{how}</div>;
+  const risk = d.risk ?? [];
+  const alarm = risk.find((r) => r.alarm);
+  const last = risk[risk.length - 1];
+  const agent = (n: number, name: string, topic: string, children: ReactNode) => (
+    <div className={inner}><div className="mb-1 flex justify-between gap-2"><b className="text-sm">{n}. {name}</b><code className="text-xs text-[var(--muted)]">{topic}</code></div>{children}</div>
+  );
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center gap-3 text-sm">
+        <b style={{ color: d.finished ? "var(--muted)" : "var(--danger)" }}>{d.finished ? "FINISHED" : "● LIVE"}</b>
+        <span>{kinds[d.kind ?? ""] ?? d.kind} · second {last?.s ?? 0}{last ? ` · memory ${last.mem}% · CPU ${last.cpu}% · failure risk ${last.risk}%` : ""}</span>
+        {d.finished ? <b>{d.oom_killed ? "container killed: out of memory" : d.exit_code ? "service crashed" : "service stopped normally"}</b> : null}
+      </div>
+      <div className={`${inner} mb-2`}>
+        <ResponsiveContainer width="100%" height={200}>
+          <LineChart data={risk} margin={{ top: 16, right: 28, bottom: 0, left: -20 }}>
+            <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" />
+            <XAxis dataKey="s" type="number" domain={[0, "dataMax"]} fontSize={11} />
+            <YAxis domain={[0, 100]} allowDataOverflow fontSize={11} />
+            <Tooltip />
+            <Curve dataKey="mem" name="memory" stroke="#0b6f68" dot={false} isAnimationActive={false} />
+            <Curve dataKey="cpu" name="CPU" stroke="#9a8c73" dot={false} isAnimationActive={false} />
+            <Curve dataKey="risk" name="failure risk" stroke="#b42318" strokeWidth={2} dot={false} isAnimationActive={false} />
+            {alarm ? <ReferenceLine x={alarm.s} stroke="var(--accent)" label={{ value: "ALARM", fontSize: 10, position: "top" }} /> : null}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="grid gap-2 xl:grid-cols-2">
+        {agent(1, "Collector: log lines", "lab.raw", <div>{d.lines?.map((l) => <div className="font-mono text-xs" key={l}>{l}</div>)}</div>)}
+        {agent(2, "Detector agent", "lab.findings", d.findings?.length ? <div>{d.findings.map((f, i) => <div className="text-xs" key={i}>second {f.s}: {f.what}</div>)}</div> : <div className="text-xs">nothing unusual yet</div>)}
+        {agent(3, "Predictor agent", "lab.risk", alarm ? <div className="text-sm"><b style={{ color: "var(--danger)" }}>failure expected within 20 s (second {alarm.s})</b><div>Why: {alarm.why?.join("; ")}</div></div> : <div className="text-xs">no alarm</div>)}
+        {agent(4, "Correlation agent", "lab.incidents", d.incident ? <div className="text-sm">{d.incident.alarms} signal(s) from {d.incident.agents.join(" + ")}, first: {d.incident.first}</div> : <div className="text-xs">no incident</div>)}
+      </div>
+      {d.actions?.length ? <div className="mt-2"><div className="mb-1 text-sm font-bold">5. Recommendation agent <code className="text-xs text-[var(--muted)]">lab.actions</code></div><Actions actions={d.actions} /></div> : null}
+      <div className="mt-2 text-xs text-[var(--muted)]">Each agent is its own process; they exchange messages only through Kafka. Live for the lab service only. The fault is triggered on purpose.</div>
+    </div>
+  );
+}
+
+function Cascade() {
+  const d = useApi<{ incidents: Incident[] }>("/api/incidents/Synthetic");
+  const x = d?.incidents.find((i) => i.chain.length > 1);
+  if (!x) return null;
+  return (
+    <details className={inner}>
+      <summary className="cursor-pointer text-sm"><b style={{ color: "var(--warn)" }}>SYNTHETIC example:</b> one root cause, several services (the real case above involves one server)</summary>
+      <div className="mt-2 text-sm">{x.summary}</div>
+      <div className="mt-2"><Flow chain={x.chain} edges={x.edges} /></div>
+      <div className="mt-2"><Actions actions={x.actions} /></div>
+    </details>
+  );
+}
+
 export function EndToEnd() {
-  const [tab, setTab] = useState<"replay" | "story">("replay");
-  const label = { replay: "Live replay: warning before failure", story: "Real logs (BGL): one case, step by step" };
+  const [tab, setTab] = useState<"replay" | "live" | "story">("replay");
+  const label = { replay: "Replay: warning before failure", live: "Live (Kafka)", story: "Real logs (BGL): one case, step by step" };
   return (
     <div id="end-to-end">
       <Section title="End to end: logs → anomalies → prediction → recommendation" hint="click an agent to see its details below">
         <Workflow />
         <div className="my-3 flex flex-wrap gap-2">
-          {(["replay", "story"] as const).map((t) => (
+          {(["replay", "live", "story"] as const).map((t) => (
             <button className={`rounded-md border border-[var(--line)] px-4 py-2 text-sm font-black ${t === tab ? "bg-[var(--accent)] text-white" : "bg-[var(--panel)]"}`} key={t} onClick={() => setTab(t)} type="button">{label[t]}</button>
           ))}
         </div>
-        {tab === "replay" ? <LiveReplay /> : <RealStory />}
+        {tab === "replay" ? <LiveReplay /> : tab === "live" ? <LiveKafka /> : <RealStory />}
       </Section>
     </div>
   );

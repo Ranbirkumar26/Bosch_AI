@@ -1,0 +1,10 @@
+fastapi==0.141.1
+uvicorn==0.52.4
+pydantic==2.14.0
+numpy==1.26.4
+pandas==2.3.3
+pyarrow==16.1.0
+scikit-learn==1.5.1
+joblib==1.4.2
+drain3==0.9.11
+kafka-python==3.0.13

@@ -1,0 +1,12 @@
+# send only source code to the build; never secrets or data
+**
+!requirements-app.txt
+!agents/**
+!app/**
+!training/**
+!Dashboard_code/*/backend/**
+!Dashboard_code/*/frontend/**
+**/node_modules
+**/dist
+**/__pycache__
+**/.env*

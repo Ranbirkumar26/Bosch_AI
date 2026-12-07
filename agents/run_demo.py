@@ -128,6 +128,12 @@ def count_actions():
     return f"{sum(len(x['actions']) for x in items)} actions with reasons"
 
 
+def count_grader():
+    c = load("scorecard.json")
+    bad = sum(s["dropped"] for s in c["scores"])
+    return f"{len(c['scores'])} scores, {bad} below baseline" + ("; drift flagged" if c["drift"] and c["drift"]["drifted"] else "")
+
+
 def count_story():
     s = load("story_BGL.json")
     return f"{s['server']}: " + ("failure came true" if s["outcome"]["failed"] else "no failure followed")
@@ -141,6 +147,7 @@ STEPS = [
     ("Prediction Agent", "forecasts failures", "risk", ["agents/prediction.py"], count_pred),
     ("Prediction (CPU/memory)", "same, with real container readings", "end-to-end", ["agents/prediction_lab.py"], count_lab),
     ("Recommendation Agent", "suggests actions (runs inside the two above)", "risk", None, count_actions),
+    ("Grader", "checks scores, human verdicts and drift", "evaluator", ["agents/grader.py"], count_grader),
     ("End-to-end trace", "follows one real case through all agents", "end-to-end", ["agents/run_demo.py", "--story"], count_story),
 ]
 

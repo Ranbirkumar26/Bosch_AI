@@ -111,3 +111,19 @@ Team models in correlation: D (BGL lines) and C (HDFS blocks) now feed the Corre
 Evaluator's trust gate. Incidents show "found by". Good example (Incidents > BGL): about a thousand I/O nodes lost their
 link to the same address within 3 minutes, found from D's lines. A is not connected (its logs have no timestamps), B on
 real OpenStack fails the trust gate. D's results file holds only 5,000 flagged lines.
+
+## Elasticsearch: what we use
+- Full-text search with highlighting inside Ask the Logs ("Found by Elasticsearch full-text search"), counts, users/roles.
+- Kibana dashboard "LogPulse overview": http://127.0.0.1:5601/app/dashboards#/view/logpulse-overview
+  (create: `python pipeline/setup_elastic.py && python pipeline/kibana_dashboard.py`).
+- Lifecycle policy `logpulse-30d` (roll over daily, delete after 30 days) manages the live data stream
+  `logs-logpulse-live`. The historical `logs` index has no policy on purpose: its age would delete the demo data.
+  We have NOT watched a deletion happen (it takes 30 days). One node, no replicas.
+- Anomaly detection, root cause, explanations and the assistant are ours, not Elastic's paid features.
+
+## Live agents over Kafka
+    python agents/live.py memory_leak        # then open dashboard > "Live (Kafka)"
+Collector, detector, predictor, correlator, recommender and archiver are separate processes. Lab service only.
+
+## Survives a reboot
+    cd pipeline && docker compose --env-file ../.env up -d app      # dashboard + API on http://127.0.0.1:8000

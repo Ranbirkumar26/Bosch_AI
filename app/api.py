@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.request
 from functools import lru_cache
@@ -16,6 +17,7 @@ from typing import Literal
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,12 +31,17 @@ AGENT, OUT = ROOT / "outputs" / "log_agent", ROOT / "outputs"
 NAMES = ["HDFS", "OpenStack", "BGL"]
 app = FastAPI(title="LogPulse")
 llm = Client()
+# where the services are: localhost when run by hand, service names when run inside docker compose
+ELASTIC = os.environ.get("ELASTIC_URL", "http://127.0.0.1:9200")
+KAFKA = os.environ.get("KAFKA_BROKERS", "127.0.0.1:9092")
+VECTOR = os.environ.get("VECTOR_HOST", "127.0.0.1")
+DIST = os.environ.get("DASHBOARD_DIST")                      # built dashboard, served by this app when set
 
 
 def os_call(path, body=None):
     try:
         auth = base64.b64encode(f"logpulse_reader:{os.environ.get('LOGPULSE_READER_PASSWORD', '')}".encode()).decode()
-        req = urllib.request.Request("http://127.0.0.1:9200" + path, json.dumps(body).encode() if body else None,
+        req = urllib.request.Request(ELASTIC + path, json.dumps(body).encode() if body else None,
                                      {"Content-Type": "application/json", "Authorization": "Basic " + auth})
         with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read())
@@ -42,20 +49,23 @@ def os_call(path, body=None):
         return None
 
 
-def port_open(p):
-    with socket.socket() as s:
-        s.settimeout(0.5)
-        return s.connect_ex(("127.0.0.1", p)) == 0
+def port_open(address):
+    host, port = address.rsplit(":", 1)
+    try:
+        with socket.create_connection((host, int(port)), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 def toolchain():
     count = (os_call("/logs/_count") or {}).get("count")
     up = lambda ok: "running" if ok else "not running"
-    return [dict(name="Vector", role="collect, parse, mask, enrich, keep line numbers", status=up(port_open(8686))),
-            dict(name="Kafka", role="stream backbone: structured.logs, anomaly.findings", status=up(port_open(9092))),
+    return [dict(name="Vector", role="collect, parse, mask, enrich, keep line numbers", status=up(port_open(f"{VECTOR}:8686"))),
+            dict(name="Kafka", role="stream backbone: structured.logs, anomaly.findings", status=up(port_open(KAFKA))),
             dict(name="Elasticsearch", role="index, search, aggregate", status=up(count is not None), documents=count),
             dict(name="RAG", role="answer questions from retrieved lines, with line citations",
-                 status="ready (keyword retrieval over Elasticsearch)" if count else "ready (local files)")]
+                 status="ready (full-text search and counts in Elasticsearch)" if count else "ready (local files; no search)")]
 
 
 @lru_cache(maxsize=8)
@@ -74,7 +84,7 @@ def frame(name):
 
 @app.get("/")
 def page():
-    return FileResponse(ROOT / "app" / "static" / "index.html")
+    return FileResponse(Path(DIST) / "index.html" if DIST else ROOT / "app" / "static" / "index.html")
 
 
 @app.get("/api/summary")
@@ -268,6 +278,60 @@ def give_feedback(v: Verdict):
     return {"saved": True}
 
 
+LIVE, LIVE_LOCK = {"run": 0}, threading.Lock()
+
+
+def live_apply(topic, msg):
+    """keep only the newest run; each agent's messages go to its own list."""
+    run = msg.get("run", 0)
+    with LIVE_LOCK:
+        if run > LIVE["run"]:
+            LIVE.clear()
+            LIVE.update(run=run, kind=msg.get("kind"), lines=[], findings=[], risk=[], incident=None, actions=[], finished=False)
+        if run != LIVE["run"] or not run or msg.get("start"):
+            return
+        if msg.get("end"):
+            if topic == "lab.raw":
+                LIVE.update(finished=True, exit_code=msg.get("exit_code"), oom_killed=msg.get("oom_killed"))
+        elif topic == "lab.raw":
+            if msg["line"].startswith("L "):
+                LIVE["lines"] = (LIVE["lines"] + [msg["line"][2:]])[-8:]
+        elif topic == "lab.findings":
+            LIVE["findings"] = (LIVE["findings"] + [msg])[-6:]
+        elif topic == "lab.risk":
+            LIVE["risk"].append(msg)
+        elif topic == "lab.incidents":
+            LIVE["incident"] = msg
+        elif topic == "lab.actions":
+            LIVE["actions"] = msg["actions"]
+
+
+def live_consume():
+    from kafka import KafkaConsumer
+    while True:
+        try:
+            for r in KafkaConsumer("lab.raw", "lab.findings", "lab.risk", "lab.incidents", "lab.actions", bootstrap_servers=KAFKA,
+                                   auto_offset_reset="earliest", enable_auto_commit=False,
+                                   value_deserializer=lambda b: json.loads(b)):
+                live_apply(r.topic, r.value)
+        except Exception:                                   # broker down or restarting: try again
+            time.sleep(5)
+
+
+@app.get("/api/live")
+def live():
+    """what the live agents (python agents/live.py <kind>) have put on Kafka for the newest run."""
+    if not any(t.name == "live" for t in threading.enumerate()):
+        threading.Thread(target=live_consume, name="live", daemon=True).start()
+    with LIVE_LOCK:
+        return dict(LIVE, kafka=port_open(KAFKA))
+
+
+@app.get("/api/scorecard")
+def scorecard():
+    return _metrics(OUT / "scorecard.json") or {}
+
+
 class Ask(BaseModel):
     question: str = Field(min_length=3, max_length=300)
     dataset: str | None = None
@@ -276,3 +340,7 @@ class Ask(BaseModel):
 @app.post("/api/ask")
 def ask(a: Ask):
     return rag.answer(a.question, a.dataset, os_call, frame, summary_of, llm)
+
+
+if DIST:                                                    # last, so every /api route above wins
+    app.mount("/", StaticFiles(directory=DIST), name="dashboard")

@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agents"))
+import rag  # noqa: E402
 from rag import grounded  # noqa: E402
 
 RAW = {"HDFS_2k.log": ROOT / "loghub/HDFS/HDFS_2k.log", "BGL.log": ROOT / "data/raw/bgl/BGL.log",
@@ -74,13 +75,13 @@ def problems(r, kind, ds, must, needs_cites):
         out.append("short answer not simple (long sentences)")
     if needs_cites and not r["citations"]:
         out.append("no evidence lines")
-    for c in r["citations"]:
+    for c in r["citations"] + r.get("matches", []):
         raw = lines(c["file"])[c["lineStart"] - 1]
         tail = re.sub(r"<[A-Z]+>", "", c["text"])[-30:]           # masked parts differ from the raw file by design
         if tail.strip() and tail not in raw:
             out.append(f"citation {c['file']}:{c['lineStart']} does not hold the quoted text")
     if r["written_by"] != "rules":
-        facts = whole.replace(r["answer"], "", 1) + " ".join(c["text"] for c in r["citations"])
+        facts = whole.replace(r["answer"], "", 1) + " ".join(c["text"] for c in r["citations"] + r.get("matches", []))
         if not grounded(r["answer"], facts):
             out.append("short answer has a number/name not in the facts")
     return out
@@ -93,5 +94,15 @@ if __name__ == "__main__":
         p = problems(r, kind, ds, must, cites)
         failed += bool(p)
         print(f"{'PASS' if not p else 'FAIL'}  [{r['written_by']:10}] {q}  {'; '.join(p)}")
-    print(f"\n{len(CASES) - failed}/{len(CASES)} passed")
+    # full-text search: real hits with matched words, and an honest answer when Elasticsearch is down
+    r = ask("Show recurring errors about a missing directory", "BGL")
+    p = [] if r["searched"]["available"] and r["matches"] and any("directory" in m["marks"] for m in r["matches"]) else ["no highlighted hit"]
+    p += problems(r, "recurring", "BGL", r".", False)
+    failed += bool(p)
+    print(f"{'PASS' if not p else 'FAIL'}  full-text search with highlighting  {'; '.join(p)}")
+    down = rag.with_search("missing directory", "BGL", {}, lambda *_: None)
+    p = [] if down["searched"]["available"] is False and down["matches"] == [] else ["claims a search that did not happen"]
+    failed += bool(p)
+    print(f"{'PASS' if not p else 'FAIL'}  Elasticsearch down is reported  {'; '.join(p)}")
+    print(f"\n{len(CASES) + 2 - failed}/{len(CASES) + 2} passed")
     sys.exit(1 if failed else 0)

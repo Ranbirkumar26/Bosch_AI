@@ -4,6 +4,7 @@ name: logpulse
 services:
   kafka:
     image: apache/kafka:3.9.0
+    restart: unless-stopped
     ports: ["127.0.0.1:9092:9092"]
     environment:
       KAFKA_NODE_ID: 1
@@ -21,6 +22,7 @@ services:
       KAFKA_LOG_MESSAGE_TIMESTAMP_TYPE: LogAppendTime
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    restart: unless-stopped
     ports: ["127.0.0.1:9200:9200"]
     environment:
       discovery.type: single-node
@@ -32,6 +34,7 @@ services:
     volumes: ["esdata:/usr/share/elasticsearch/data"]
   kibana:
     image: docker.elastic.co/kibana/kibana:8.17.0
+    restart: unless-stopped
     ports: ["127.0.0.1:5601:5601"]
     depends_on: [elasticsearch]
     environment:
@@ -48,5 +51,24 @@ services:
       - ./emit.sh:/etc/vector/emit.sh:ro
       - ../loghub:/loghub:ro
       - ../data/raw:/data:ro
+  app:                                   # dashboard + API on http://127.0.0.1:8000, back after a reboot
+    build: {context: .., dockerfile: Dockerfile}
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    environment:                          # only what the API needs; the .env file itself never enters the image
+      ELASTIC_URL: http://elasticsearch:9200
+      KAFKA_BROKERS: kafka:29092
+      VECTOR_HOST: vector
+      OLLAMA_URL: http://host.docker.internal:11434
+      LOGPULSE_READER_PASSWORD: ${LOGPULSE_READER_PASSWORD:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ../data:/app/data:ro
+      - ../loghub:/app/loghub:ro
+      - ../outputs:/app/outputs
+      - ../Dashboard_code/01a24f45-2bd9-7643-80c9-febe689ba1bd/data:/app/Dashboard_code/01a24f45-2bd9-7643-80c9-febe689ba1bd/data:ro
 volumes:
   esdata:

@@ -26,6 +26,32 @@ DEPENDS = {frozenset(p) for p in [("nova-api", "nova-scheduler"), ("nova-schedul
 ENTITY = re.compile(r"blk_-?\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:\d{1,3}\.){3}\d{1,3}")
 
 
+def learn_depends(files=None, min_requests=50):
+    """service pairs that handled the same request id, read from raw OpenStack logs."""
+    seen = {}
+    for f in files or sorted((ROOT / "data" / "raw" / "openstack").glob("openstack_*.log")):
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s, r = re.match(r"(nova-\w+)\.log", line), re.search(r"\[(req-[0-9a-f-]{36})", line)
+                if s and r:
+                    seen.setdefault(r[1], set()).add(s[1])
+    pairs = collections.Counter(frozenset((a, b)) for v in seen.values() for a in v for b in v if a < b)
+    return {p: n for p, n in pairs.items() if n >= min_requests}
+
+
+def dependency_check():
+    """how much of the synthetic result rests on the hand-written map: score again with only what the logs show."""
+    global DEPENDS
+    learned, declared = learn_depends(), DEPENDS
+    DEPENDS = set(learned)
+    try:
+        only_learned, _ = score_synthetic()
+    finally:
+        DEPENDS = declared
+    return dict(learned=[dict(link=" <-> ".join(sorted(p)), requests=n) for p, n in learned.items()],
+                declared_not_in_logs=[" <-> ".join(sorted(p)) for p in declared - set(learned)], learned_only=only_learned)
+
+
 def links(a, b):
     """-> list of reasons why two signals belong together (empty = unrelated)."""
     if a["dataset"] != b["dataset"]:
@@ -245,6 +271,7 @@ if __name__ == "__main__":
         print(f"{name}: {len(sig)} alarms {by} -> {len(incs)} incidents; {sum(len(i['agents']) > 1 for i in incs)} seen by 2+ agents; "
               f"largest on {max((len(i['servers']) for i in incs), default=0)} server(s)")
     metrics, rows = score_synthetic()
+    metrics["dependencies"] = dependency_check()
     json.dump(metrics, open(OUT / "metrics.json", "w"))
     print("synthetic check:", metrics)
     for r in rows:

@@ -38,8 +38,19 @@ def wait(url, what, seconds=240):
 
 wait(ES + "/_cluster/health", "Elasticsearch")
 call(ES + "/_security/user/kibana_system/_password", "POST", {"password": os.environ["KIBANA_PASSWORD"]})
-NAMES = ["logs", "findings", "incidents", "risk"]
-for role, privs in (("logpulse_writer", ["create_index", "write", "read", "maintenance", "view_index_metadata"]),
+# live lines go into a data stream that is rolled over daily and deleted 30 days later. The historical "logs" index has
+# no policy on purpose: lifecycle age counts from when the index was made, so it would delete the demo data.
+LIVE = "logs-logpulse-live"
+call(ES + "/_ilm/policy/logpulse-30d", "PUT", {"policy": {"phases": {
+    "hot": {"actions": {"rollover": {"max_age": "1d", "max_primary_shard_size": "10gb"}}},
+    "delete": {"min_age": "30d", "actions": {"delete": {}}}}}})
+call(ES + "/_index_template/logpulse-live", "PUT", {
+    "index_patterns": [LIVE], "data_stream": {}, "priority": 500,
+    "template": {"settings": {"index.lifecycle.name": "logpulse-30d", "number_of_replicas": 0},
+                 "mappings": {"properties": {"@timestamp": {"type": "date"}, "message": {"type": "text"},
+                                             "run": {"type": "long"}, "kind": {"type": "keyword"}}}}})
+NAMES = ["logs", "findings", "incidents", "risk", LIVE]
+for role, privs in (("logpulse_writer", ["create_index", "auto_configure", "write", "read", "maintenance", "view_index_metadata"]),
                     ("logpulse_reader", ["read", "view_index_metadata"])):
     call(f"{ES}/_security/role/{role}", "PUT", {"indices": [{"names": NAMES, "privileges": privs}]})
     call(f"{ES}/_security/user/{role}", "PUT", {"password": os.environ[role.upper() + "_PASSWORD"], "roles": [role]})

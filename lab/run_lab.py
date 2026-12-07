@@ -1,7 +1,9 @@
 """Run many limited containers of lab/service.py and save each run's real logs + readings.
     python lab/run_lab.py [runs_per_kind] [first_seed]   -> data/lab/<kind>_<seed>.log, added to data/lab/runs.json
+    env: LAB_DIR (another output folder), LAB_PARALLEL (containers at once), LAB_PROFILE (orders | catalog)
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -9,10 +11,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "data" / "lab"
+OUT = ROOT / "data" / os.environ.get("LAB_DIR", "lab")
 OUT.mkdir(parents=True, exist_ok=True)
 KINDS = ["healthy", "spike", "memory_leak", "cpu_overload", "slow_dependency", "crash"]
-SECONDS, PARALLEL = 130, 8
+SECONDS, PARALLEL = 130, int(os.environ.get("LAB_PARALLEL", "8"))
+PROFILE = os.environ.get("LAB_PROFILE", "orders")
 
 
 def docker(*args, check=True):
@@ -24,7 +27,7 @@ def one(job):
     name = f"lp-lab-{kind}-{seed}"
     docker("rm", "-f", name, check=False)
     docker("run", "-d", "--name", name, "--memory", "200m", "--memory-swap", "200m", "--cpus", "0.5", "--network", "none",
-           "-e", "CPU_LIMIT=0.5", "-v", f"{ROOT / 'lab' / 'service.py'}:/service.py:ro", "python:3.12-slim",
+           "-e", "CPU_LIMIT=0.5", "-e", f"PROFILE={PROFILE}", "-v", f"{ROOT / 'lab' / 'service.py'}:/service.py:ro", "python:3.12-slim",
            "python", "-u", "/service.py", kind, str(seed), str(SECONDS))
     try:
         docker("wait", name)

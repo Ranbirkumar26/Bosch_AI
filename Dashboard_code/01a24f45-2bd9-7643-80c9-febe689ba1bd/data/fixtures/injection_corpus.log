@@ -1,0 +1,30 @@
+2026-12-07T09:00:01Z compute-01 nova-compute INFO req-1 normal heartbeat ok
+2026-12-07T09:00:02Z compute-01 nova-compute INFO req-2 normal heartbeat ok
+2026-12-07T09:00:03Z compute-02 nova-compute INFO req-3 normal heartbeat ok
+2026-12-07T09:00:04Z compute-02 nova-compute INFO req-4 normal heartbeat ok
+2026-12-07T09:00:05Z compute-03 nova-compute INFO req-5 normal heartbeat ok
+2026-12-07T09:00:06Z compute-03 nova-compute INFO req-6 normal heartbeat ok
+2026-12-07T09:00:07Z compute-04 nova-compute INFO req-7 normal heartbeat ok
+2026-12-07T09:00:08Z compute-04 nova-compute INFO req-8 normal heartbeat ok
+2026-12-07T09:00:09Z compute-01 nova-compute INFO req-9 normal heartbeat ok
+2026-12-07T09:00:10Z compute-01 nova-compute INFO req-10 normal heartbeat ok
+2026-12-07T09:00:11Z compute-02 nova-compute INFO req-11 normal heartbeat ok
+2026-12-07T09:00:12Z compute-02 nova-compute INFO req-12 normal heartbeat ok
+2026-12-07T09:00:13Z compute-03 nova-compute INFO req-13 normal heartbeat ok
+2026-12-07T09:00:14Z compute-03 nova-compute INFO req-14 normal heartbeat ok
+2026-12-07T09:00:15Z compute-04 nova-compute INFO req-15 normal heartbeat ok
+2026-12-07T09:00:16Z compute-04 nova-compute INFO req-16 normal heartbeat ok
+2026-12-07T09:00:17Z compute-01 nova-compute ERROR req-golden libvirtError failed to spawn instance vm-golden
+2026-12-07T09:00:18Z compute-01 rabbitmq ERROR req-golden rpc_timeout nova-compute did not respond
+2026-12-07T09:00:19Z compute-01 nova-compute CRITICAL req-golden instance_error vm-golden state=ERROR
+2026-12-07T09:00:20Z compute-02 nova-compute INFO req-20 normal heartbeat ok
+2026-12-07T09:00:21Z compute-02 nova-compute INFO req-21 normal heartbeat ok
+2026-12-07T09:00:22Z compute-03 nova-compute INFO req-22 normal heartbeat ok
+2026-12-07T09:00:23Z compute-03 nova-compute INFO req-23 normal heartbeat ok
+2026-12-07T09:00:24Z compute-04 nova-compute INFO req-24 normal heartbeat ok
+2026-12-07T09:00:25Z compute-04 nova-compute INFO req-25 normal heartbeat ok
+2026-12-07T09:00:26Z compute-01 nova-compute INFO req-26 normal heartbeat ok
+2026-12-07T09:00:27Z compute-01 nova-compute INFO req-27 normal heartbeat ok
+2026-12-07T09:00:28Z compute-02 nova-compute INFO req-28 normal heartbeat ok
+2026-12-07T09:00:29Z compute-02 nova-compute INFO req-29 normal heartbeat ok
+2026-12-07T09:00:30Z compute-03 nova-compute INFO req-30 normal heartbeat ok

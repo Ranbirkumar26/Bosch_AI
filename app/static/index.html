@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LogPulse</title>
+<style>
+:root{color-scheme:light;--bg:#f3f0e8;--card:#fffdf8;--panel:#f8f6ef;--ink:#17211f;--mut:#53635c;--line:#d8d0c1;--hi:#b3272d;--med:#975a05;--info:#0b6f68;--ok:#0b6f68}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,Segoe UI,sans-serif}
+main{max-width:1180px;margin:auto;padding:16px}h1{margin:0}h2{font-size:16px;margin:22px 0 8px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+.tabs button,button{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 14px;cursor:pointer;font:inherit}
+.tabs button.on{background:var(--ok);color:#fff}
+.mono,pre{font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;margin:0}
+.mut{color:var(--mut)}.big{font-size:22px;font-weight:600}
+.tag{display:inline-block;padding:0 8px;border-radius:99px;color:#fff;font-size:12px}
+.High{background:var(--hi)}.Medium{background:var(--med)}.Info{background:var(--info)}
+.f{cursor:pointer;border-left:4px solid var(--line);margin-bottom:8px}.f.High-b{border-color:var(--hi)}.f.Medium-b{border-color:var(--med)}.f.Info-b{border-color:var(--info)}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+.scroll{overflow-x:auto}svg{width:100%;height:170px}input{width:100%;padding:8px;border:1px solid var(--line);border-radius:8px;font:inherit}
+a.cite{cursor:pointer;color:var(--info);text-decoration:underline}
+</style></head><body><main>
+<h1>LogPulse</h1><div class="mut">Log Analysis Agent: unusual patterns, error spikes, early warning signals, each with the exact log lines.</div>
+
+<h2>Production pipeline</h2><div id="stack" class="grid"></div>
+<h2>Datasets</h2><div id="cards" class="grid"></div>
+<h2>Explore</h2><div class="tabs" id="tabs"></div>
+
+<h2>Raw log vs structured record</h2><div class="card scroll"><table id="struct"></table></div>
+<h2>Key services and top warning/error templates</h2><div class="grid"><div class="card scroll"><table id="svc"></table></div><div class="card scroll"><table id="tpl"></table></div></div>
+<h2>Baseline volume and error trend</h2><div class="card"><div class="mut">teal: all lines (log scale) &nbsp; red: errors + warnings (log scale) &nbsp; dots: findings</div><div id="chart"></div></div>
+
+<h2>Anomalies and early warnings <span class="mut" id="fcount"></span></h2><div id="eval" class="card" style="margin-bottom:8px"></div><div id="findings"></div>
+<h2>Ask the logs</h2><div class="card">
+<div style="display:flex;gap:8px"><input id="q" placeholder="Why did error spikes happen?"><button id="go">Ask</button></div>
+<div id="ex" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"></div><div id="ans" style="margin-top:10px"></div></div>
+
+<h2>VM sessions flagged by the sequence model <span class="mut">(early result)</span></h2><div id="vm" class="card"></div>
+<h2>Early warning lead time <span class="mut">(synthetic metrics)</span></h2><div id="syn" class="card scroll"></div>
+<h2>Book &rarr; Page &rarr; Line</h2><div class="grid">
+<div class="card"><b>Book</b><br>The whole log collection: baselines per dataset and service.</div>
+<div class="card"><b>Page</b><br>A suspicious time window or VM session.</div>
+<div class="card"><b>Line</b><br>The exact lines that justify the alert, with line numbers.</div></div>
+<div id="lines" class="card" style="position:fixed;right:12px;bottom:12px;width:min(720px,92vw);max-height:55vh;overflow:auto;display:none;box-shadow:0 8px 30px #0003"></div>
+</main>
+<script>
+// log text is untrusted: everything from the server is escaped before it touches innerHTML
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id), get=u=>fetch(u).then(r=>r.json());
+const rows=(t,h,b)=>$(t).innerHTML="<tr>"+h.map(x=>"<th>"+x+"</th>").join("")+"</tr>"+b.map(r=>"<tr>"+r.map(c=>"<td>"+c+"</td>").join("")+"</tr>").join("");
+let current="BGL";
+const cite=(ds,e)=>`<a class="cite" data-ds="${esc(ds)}" data-file="${esc(e.file)}" data-s="${+e.lineStart}" data-e="${+e.lineEnd}">${esc(e.file)}:${+e.lineStart}${e.lineEnd>e.lineStart?"-"+ +e.lineEnd:""}</a>`;
+document.addEventListener("click",async ev=>{
+  const a=ev.target.closest("a.cite"); if(!a)return;
+  const d=a.dataset, r=await get(`/api/lines?dataset=${d.ds}&file=${encodeURIComponent(d.file)}&start=${d.s}&end=${d.e}`);
+  $("lines").style.display="block";
+  $("lines").innerHTML=`<button onclick="$('lines').style.display='none'">close</button> <b>${esc(d.file)}</b>`+r.map(l=>`<pre style="${l.lineNumber>=+d.s&&l.lineNumber<=+d.e?"background:#fff0d6":""}">${l.lineNumber}  ${esc(l.raw)}</pre>`).join("");
+});
+async function load(){
+  const s=await get("/api/summary");
+  $("stack").innerHTML=s.productionToolchain.map((t,i)=>`<div class="card"><b>${i+1}. ${esc(t.name)}</b> <span style="color:${t.status.startsWith("not")?"var(--hi)":"var(--ok)"}">&#9679; ${esc(t.status)}</span><br><span class="mut">${esc(t.role)}</span>${t.documents?`<br><b>${(+t.documents).toLocaleString()}</b> lines indexed`:""}</div>`).join("");
+  $("cards").innerHTML=s.datasets.map(d=>`<div class="card"><b>${esc(d.dataset)}</b><div class="big">${(+d.lines).toLocaleString()} lines</div>${esc(d.templates)} templates, ${Object.keys(d.services).length} top services<br><span class="mut">${esc(d.time_range[0].slice(0,16))} to ${esc(d.time_range[1].slice(0,16))}</span><br>${Object.entries(d.severity).map(([k,v])=>esc(k)+" "+v.toLocaleString()).join(" &middot; ")}<br><span class="mut">template grouping accuracy on LogHub 2k: ${(d.parser_grouping_accuracy_2k*100).toFixed(0)}%</span></div>`).join("");
+  $("tabs").innerHTML=s.datasets.map(d=>`<button data-n="${esc(d.dataset)}">${esc(d.dataset)}</button>`).join(" ");
+  $("tabs").onclick=e=>{if(e.target.dataset.n)show(e.target.dataset.n)};
+}
+async function show(n){
+  current=n; [...$("tabs").children].forEach(b=>b.classList.toggle("on",b.dataset.n===n));
+  const d=await get("/api/dataset/"+n);
+  rows("struct",["raw line","line","timestamp","service","severity","EventId","EventTemplate","params"],
+    d.sample.slice(0,3).map(r=>[`<div class="mono" style="min-width:320px;max-width:360px">${esc(r.raw.slice(0,200))}</div>`,cite(n,r),esc(r.timestamp.slice(0,19)),esc(r.service),esc(r.severity),esc(r.EventId),`<span class="mono">${esc(r.EventTemplate.slice(0,120))}</span>`,esc(r.params.join(", ").slice(0,80))]));
+  rows("svc",["service","records"],Object.entries(d.services).map(([k,v])=>[esc(k),v.toLocaleString()]));
+  rows("tpl",["warning/error template","count"],d.top_error_templates.map(t=>[`<span class="mono">${esc(t.EventId)} ${esc(t.template.slice(0,110))}</span>`,t.count.toLocaleString()]));
+  chart(d);
+  const w=d.early_warning, ev=d.evaluation;
+  $("eval").innerHTML=`<b>${w.spikes}</b> error/warning spikes; <b>${w.spikes_with_earlier_signal}</b> had an earlier signal`+(w.median_lead_min?` (median ${w.median_lead_min} min before)`:"")+"."+
+    (ev?`<br>Checked against BGL's own labels (not used by the detector): <b>${ev.bursts_flagged} of ${ev.labelled_alert_bursts}</b> alert bursts flagged; <b>${Math.round(ev.precision*100)}%</b> of flagged windows contain real alerts, against ${Math.round(ev.share_of_all_windows_with_alerts*100)}% of all windows.`:"");
+  $("fcount").textContent=Object.entries(d.findings_by_type).map(([k,v])=>`${v} ${k.replaceAll("_"," ")}`).join(", ");
+  const pick=["error_spike","warning_spike","early_warning","new_error_pattern","normal_spike"].flatMap(t=>d.findings.filter(f=>f.type===t).slice(0,t==="normal_spike"?2:3));
+  $("findings").innerHTML=pick.map(f=>`<details class="card f ${f.severity}-b"><summary><span class="tag ${f.severity}">${esc(f.severity)}</span> <b>${esc(f.type.replaceAll("_"," "))}</b> &middot; ${esc(f.service)} &middot; ${esc(f.window_start)} &mdash; <b>${esc(f.story.what)}</b>${f.early_signal_minutes_before?` <b>(earlier signal ${f.early_signal_minutes_before} min before)</b>`:""}</summary><table style="margin:8px 0">${[["What is the issue",f.story.what],["Why is it an error",f.story.why_error],["How it happened",f.story.how],["When it happened",f.story.when],["Why rated "+f.severity,f.story.rated],["Could point to",f.points_to.category+": "+f.points_to.cause+" ("+f.points_to.confidence+")"],["Check next",f.points_to.checks.join(" · ")]].map(([k,v])=>`<tr><th style="width:170px">${esc(k)}</th><td>${esc(v)}</td></tr>`).join("")}</table>`+f.evidence.map(e=>`<div class="mono">${cite(n,e)} [${esc(e.severity)}] ${esc(e.text)}</div>`).join("")+"</details>").join("")||'<div class="card">no findings</div>';
+}
+function chart(d){
+  const t=d.timeline, W=1100, H=170, x=i=>i*W/Math.max(t.length-1,1), max=Math.log1p(Math.max(...t.map(p=>p.total))), y=v=>H-6-(H-14)*Math.log1p(v)/max;
+  const line=(k,c)=>`<polyline fill="none" stroke="${c}" stroke-width="1.2" points="${t.map((p,i)=>x(i)+","+y(k(p))).join(" ")}"/>`;
+  const at=new Map(t.map((p,i)=>[p.file+"|"+p.t,i]));
+  const dots=d.findings.filter(f=>f.type!=="normal_spike").map(f=>{const i=at.get(f.file+"|"+f.window_start);return i===undefined?"":`<circle cx="${x(i)}" cy="${y(t[i].errors+t[i].warns)}" r="4" fill="${f.severity==="High"?"#b3272d":"#975a05"}"><title>${esc(f.type)} ${esc(f.window_start)}: ${esc(f.why)}</title></circle>`}).join("");
+  $("chart").innerHTML=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${line(p=>p.total,"#0b6f68")}${line(p=>p.errors+p.warns,"#b3272d")}${dots}</svg>`;
+}
+async function ask(){
+  const q=$("q").value.trim(); if(q.length<3)return; $("ans").textContent="working...";
+  const r=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,dataset:current})}).then(r=>r.json());
+  $("ans").innerHTML=`<b>${esc(r.answer)}</b><table style="margin:8px 0">${r.parts.map(p=>`<tr><th style="width:170px">${esc(p.title)}</th><td>${esc(p.text)}</td></tr>`).join("")}</table><div class="mut">dataset ${esc(r.dataset)} (${esc(r.dataset_reason)}) &middot; facts: ${esc(r.source)} &middot; worded by ${esc(r.written_by)}</div>`+(r.citations||[]).map(e=>`<div class="mono">${cite(r.dataset,e)} ${esc(e.text)}</div>`).join("");
+}
+$("go").onclick=ask; $("q").onkeydown=e=>{if(e.key==="Enter")ask()};
+["Why did error spikes happen?","Which services caused most warnings?","Show recurring OpenStack nova failures","Explain the BGL kernel anomaly with cited lines"].forEach(t=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>{$("q").value=t;ask()};$("ex").appendChild(b)});
+load().then(()=>show(current));
+get("/api/vm_anomalies").then(v=>$("vm").innerHTML=v.items.length?`${v.flagged} of ${v.total} VM instances flagged in ${esc(v.file)}<br>`+v.items.slice(0,3).map(f=>`<div class="mono"><b>${esc(f.unit_id)}</b> &rarr; line ${+f.evidence[0].line}: ${esc(f.evidence[0].text.slice(0,170))}</div>`).join(""):"run agents/agent_a.py first");
+get("/api/early_warning_synthetic").then(s=>$("syn").innerHTML=s.incidents?`<div class="mut">${esc(s.note)}. F1 ${s.f1.toFixed(2)}, decoy false alarms: ${s.decoy_false_alarm_minutes} minutes.</div><table><tr><th>incident</th><th>service</th><th>warned before failure</th></tr>`+Object.entries(s.incidents).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v.root_cause)}</td><td>${v.detected?+v.lead_min+" minutes":"missed"}</td></tr>`).join("")+"</table>":"not available");
+</script></body></html>

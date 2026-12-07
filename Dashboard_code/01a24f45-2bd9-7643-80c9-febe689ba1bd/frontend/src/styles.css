@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --bg: #f3f0e8;
+  --surface: #fffdf8;
+  --panel: #f8f6ef;
+  --panel-strong: #ebe5d7;
+  --ink: #17211f;
+  --muted: #53635c;
+  --line: #d8d0c1;
+  --accent: #0b6f68;
+  --accent-soft: #dcefed;
+  --accent-strong: #074d49;
+  --danger: #b3272d;
+  --danger-bg: #fff1ef;
+  --danger-soft: #efc2bd;
+  --warn: #975a05;
+  --warn-soft: #fff0d6;
+  --code: #101b19;
+  --code-text: #f1fffb;
+  --code-muted: #bfe3d8;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  background: var(--bg);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    linear-gradient(135deg, rgba(11, 111, 104, 0.08), transparent 34%),
+    linear-gradient(225deg, rgba(179, 39, 45, 0.06), transparent 32%),
+    var(--bg);
+  color: var(--ink);
+}
+
+button,
+select,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.brand-name {
+  font-size: 18px;
+  font-weight: 850;
+  line-height: 1.1;
+}
+
+.brand-subtitle {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+td,
+th {
+  vertical-align: top;
+}
+
+code {
+  white-space: pre-wrap;
+}

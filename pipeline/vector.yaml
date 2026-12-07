@@ -1,0 +1,68 @@
+# Vector: collect (numbered lines), parse into fields, mask secrets, add metadata, send to Kafka.
+data_dir: /var/lib/vector
+api:
+  enabled: true
+  address: 0.0.0.0:8686
+sources:
+  files:
+    type: exec
+    command: ["sh", "/etc/vector/emit.sh"]
+    mode: streaming
+    streaming:
+      respawn_on_exit: false
+    include_stderr: false
+transforms:
+  parse:
+    type: remap
+    inputs: [files]
+    source: |
+      p = split(to_string!(.message), "\t", limit: 4)
+      dataset = to_string!(p[0])
+      file = to_string!(p[1])
+      n = to_int!(p[2])
+      raw = to_string(p[3])
+      raw = replace(raw, r'(?i)\b(password|passwd|token|api[_-]?key|secret)\b(\s*[=:]\s*)\S+', "$$1$$2<SECRET>")
+      raw = replace(raw, r'\b[\w.+-]+@[\w-]+\.[\w.]+\b', "<EMAIL>")
+      . = {"dataset": dataset, "file": file, "lineNumber": n, "lineStart": n, "lineEnd": n, "raw": raw, "content": raw,
+           "parsed": false, "environment": "demo", "collector": "vector"}
+      if dataset == "HDFS" {
+        m, err = parse_regex(raw, r'^(?P<date>\d{6}) (?P<time>\d{6}) \d+ (?P<severity>\w+) (?P<service>[^:]+): (?P<content>.*)$')
+        if err == null {
+          ts, e2 = parse_timestamp(to_string!(m.date) + to_string!(m.time), "%y%m%d%H%M%S")
+          if e2 == null { .timestamp = ts }
+          .service = split(to_string!(m.service), "$$")[0]
+          .severity = m.severity
+          .content = m.content
+          .parsed = true
+        }
+      } else if dataset == "OpenStack" {
+        m, err = parse_regex(raw, r'^(?P<src>\S+) (?P<ts>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) \d+ (?P<severity>\w+) (?P<component>\S+) (?P<content>.*)$')
+        if err == null {
+          ts, e2 = parse_timestamp(to_string!(m.ts), "%Y-%m-%d %H:%M:%S%.f")
+          if e2 == null { .timestamp = ts }
+          .service = split(to_string!(m.src), ".log")[0]
+          .host = m.component
+          .severity = m.severity
+          .content = replace(to_string!(m.content), r'^\[req-[^\]]*\] ', "")
+          .parsed = true
+        }
+      } else if dataset == "BGL" {
+        m, err = parse_regex(raw, r'^\S+ (?P<epoch>\d+) \S+ (?P<host>\S+) \S+ \S+ \S+ (?P<service>\S+) (?P<severity>\S+) (?P<content>.*)$')
+        if err == null {
+          ts, e2 = from_unix_timestamp(to_int!(m.epoch))
+          if e2 == null { .timestamp = ts }
+          .service = m.service
+          .host = m.host
+          .severity = m.severity
+          .content = m.content
+          .parsed = true
+        }
+      }
+sinks:
+  structured:
+    type: kafka
+    inputs: [parse]
+    bootstrap_servers: kafka:29092
+    topic: structured.logs
+    encoding:
+      codec: json

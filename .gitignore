@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+# data, results and hand-off bundles (large or generated)
+/data/
+/outputs/
+/handoff/
+Dashboard_code/*/data/external/
+# third-party clones
+/loghub/
+/anomaly-detection-log-datasets/
+# build and tool leftovers
+__pycache__/
+*.pyc
+node_modules/
+dist/
+.venv/
+.pytest_cache/
+*.tsbuildinfo
+*.zip
+__MACOSX/
+.DS_Store
+brag-output*/

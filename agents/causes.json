@@ -1,0 +1,230 @@
+[
+ {
+  "match": "data TLB error",
+  "weight": 3,
+  "category": "hardware or application memory",
+  "cause": "The processor could not translate a memory address. Usually a program touched memory it should not, or the node's memory is failing.",
+  "checks": [
+   "See which job was running on these nodes",
+   "Check whether the same node repeats across jobs",
+   "Run memory diagnostics on repeat nodes"
+  ],
+  "issue": "A processor hit a memory address it could not translate",
+  "impact": "The running program on that node is interrupted and usually dies, so its job fails."
+ },
+ {
+  "match": "data storage interrupt",
+  "weight": 3,
+  "category": "hardware or application memory",
+  "cause": "A memory access fault (despite the name, not a disk problem): invalid or protected address.",
+  "checks": [
+   "Check the application for bad pointers",
+   "Check whether the fault follows the job or the node"
+  ],
+  "issue": "A processor hit an illegal memory access",
+  "impact": "The program making the access is stopped; the job on that node fails."
+ },
+ {
+  "match": "CioStream|control stream|message prefix|Link has been severed",
+  "weight": 3,
+  "category": "network",
+  "cause": "The I/O daemon lost its connection to a compute node or the control system.",
+  "checks": [
+   "Check the network link and I/O node health",
+   "Look for node crashes just before the disconnect"
+  ],
+  "issue": "The I/O daemon lost its connection",
+  "impact": "Compute nodes behind that link cannot read or write, so jobs stall or abort."
+ },
+ {
+  "match": "Permission denied",
+  "weight": 3,
+  "category": "security (access control)",
+  "cause": "An account was refused access to a directory or file. Most often wrong permissions, not an attack.",
+  "checks": [
+   "Check owner and permissions of the path",
+   "Confirm the account should have access",
+   "Alert security if many accounts or paths are refused"
+  ],
+  "issue": "Access to a file or directory was refused",
+  "impact": "The job cannot start where it was told to. If unexpected, it can also mean someone is reaching where they should not."
+ },
+ {
+  "match": "authentication fail|invalid user|Failed password|[Uu]nauthorized",
+  "weight": 3,
+  "category": "security (authentication)",
+  "cause": "Failed sign-ins. A wrong credential, or someone guessing passwords.",
+  "checks": [
+   "Count attempts per source address",
+   "Check whether any later attempt succeeded"
+  ],
+  "issue": "Sign-in attempts are failing",
+  "impact": "Either a legitimate user or service is locked out, or someone is guessing credentials."
+ },
+ {
+  "match": "Error loading|program image|LOGIN .*failed|No such file or directory$",
+  "weight": 2,
+  "category": "application configuration",
+  "cause": "A job was started with a program or working directory that does not exist.",
+  "checks": [
+   "Check the job's executable and directory paths",
+   "Confirm the shared file system is mounted"
+  ],
+  "issue": "A job asked for a program or directory that does not exist",
+  "impact": "The job cannot start at all."
+ },
+ {
+  "match": "rts panic",
+  "weight": 3,
+  "category": "node crash",
+  "cause": "The node's run-time system stopped: the node crashed.",
+  "checks": [
+   "Look at the interrupt logged just before",
+   "Drain the node and reboot or replace it"
+  ],
+  "issue": "A node's run-time system halted",
+  "impact": "The node is down: everything running on it is lost until it is restarted."
+ },
+ {
+  "match": "machine check",
+  "weight": 3,
+  "category": "hardware",
+  "cause": "The processor reported a hardware fault.",
+  "checks": [
+   "Run hardware diagnostics",
+   "Take the node out of service if it repeats"
+  ],
+  "issue": "The processor reported a hardware fault",
+  "impact": "Faulty hardware can crash jobs or corrupt results."
+ },
+ {
+  "match": "qemu-img|InvalidDiskInfo|Disk info file is invalid",
+  "weight": 4,
+  "category": "storage",
+  "cause": "The image cache job could not open a virtual machine's disk file. The disk was likely deleted or is unreadable while the VM is still listed.",
+  "checks": [
+   "Check that the instance directory and disk file exist",
+   "Compare the database's instance list with the hypervisor",
+   "Check disk space and file system errors"
+  ],
+  "issue": "The image cache job cannot open a VM's disk file",
+  "impact": "The housekeeping job aborts, and the affected VM may fail to start, resize or migrate."
+ },
+ {
+  "match": "No valid host",
+  "weight": 4,
+  "category": "capacity",
+  "cause": "The scheduler found no machine able to run the VM: capacity is exhausted or hosts are marked down.",
+  "checks": [
+   "Check free CPU, memory and disk per host",
+   "Check compute services are reporting"
+  ],
+  "issue": "No server could be found to run a VM",
+  "impact": "New VMs cannot be created: users see failed requests."
+ },
+ {
+  "match": "DBConnectionError",
+  "weight": 4,
+  "category": "database",
+  "cause": "The API could not reach its database: database overload, outage or exhausted connection pool.",
+  "checks": [
+   "Check database health and connections",
+   "Check the pool size and slow queries"
+  ],
+  "issue": "The API cannot reach its database",
+  "impact": "API requests fail for users while the database is unreachable."
+ },
+ {
+  "match": "failed to spawn|libvirtError",
+  "weight": 4,
+  "category": "virtualisation",
+  "cause": "The hypervisor failed to start a virtual machine.",
+  "checks": [
+   "Check libvirt logs on the host",
+   "Check host resources"
+  ],
+  "issue": "A virtual machine failed to start",
+  "impact": "The user's VM does not come up."
+ },
+ {
+  "match": "Got exception while serving",
+  "weight": 3,
+  "category": "network or storage",
+  "cause": "A DataNode failed while sending a data block: the reader disconnected, the network timed out, or the disk read failed.",
+  "checks": [
+   "Check the network between the two addresses",
+   "Check the DataNode's disks",
+   "See whether one DataNode dominates"
+  ],
+  "issue": "A DataNode failed to send a data block to a reader",
+  "impact": "That read failed or was cut off. HDFS can usually use another copy, but repeats mean slower reads and a weak node or link."
+ },
+ {
+  "match": "synchronizing instance power states",
+  "weight": 2,
+  "category": "state drift",
+  "cause": "The database and the hypervisor disagree about how many VMs exist.",
+  "checks": [
+   "List VMs on the host and compare with the database",
+   "Look for VMs that failed to start or were removed by hand"
+  ],
+  "issue": "The database and the hypervisor disagree about which VMs exist",
+  "impact": "Capacity and billing can be wrong, and operations on missing VMs will fail."
+ },
+ {
+  "match": "Unknown base file",
+  "weight": 1,
+  "category": "storage housekeeping",
+  "cause": "The image cache found a base image it does not recognise. Usually harmless, but a steady stream means the cache is not being cleaned.",
+  "checks": [
+   "Check whether the base file is still used",
+   "Review image cache cleanup settings"
+  ],
+  "issue": "The image cache holds a base file it does not recognise",
+  "impact": "Not harmful by itself. It wastes disk and hides real problems if it floods the log."
+ },
+ {
+  "match": "vcpu count|cpu affinity",
+  "weight": 1,
+  "category": "virtualisation (minor)",
+  "cause": "A CPU query on a VM that was not running, typically during shutdown. Usually harmless on its own.",
+  "checks": [
+   "Only act if it continues for a running VM"
+  ],
+  "issue": "A CPU query was made on a VM that was not running",
+  "impact": "Usually harmless noise."
+ },
+ {
+  "match": "image_cache|imagecache|manage_image_cach|_age_and_verify|backing_file|_list_backing",
+  "weight": 2,
+  "category": "storage",
+  "cause": "The periodic image cache job raised an error.",
+  "checks": [
+   "Read the last line of the traceback for the real error"
+  ],
+  "issue": "The periodic image cache job raised an error",
+  "impact": "Cache cleanup does not finish, so disk usage can grow."
+ },
+ {
+  "match": "^Traceback|^File \"|^task\\(self|^raise |^Std(out|err)|^Command:|^Exit code|disk_path\\)|periodic_task",
+  "weight": 0,
+  "category": "error trace",
+  "cause": "These lines are part of a program error trace. The cause is in the surrounding message.",
+  "checks": [
+   "Read the full traceback"
+  ],
+  "issue": "A program error trace was printed",
+  "impact": "A function failed; the message around the trace says which."
+ },
+ {
+  "match": "instruction address|register|interrupt enable|enable\\.\\.|floating pt|icache|cache block|trace broadcast|store gathering|address space|machine state",
+  "weight": 0,
+  "category": "crash dump",
+  "cause": "Processor state printed after a crash. It describes the crash but is not its cause.",
+  "checks": [
+   "Find the interrupt or panic logged just before"
+  ],
+  "issue": "Processor state was dumped after a crash",
+  "impact": "It shows that a crash happened, not why."
+ }
+]

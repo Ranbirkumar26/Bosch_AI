@@ -1,0 +1,267 @@
+"""Prediction Agent on REAL container readings (lab/): does adding CPU + memory to the logs help predict failures?
+    python lab/run_lab.py 8 && python agents/prediction_lab.py      -> outputs/risk/Lab.json
+Failure = what really happened to the container: out-of-memory kill, crash, or average response over 500 ms for 3 s.
+Target = failure within the next HORIZON seconds, using only readings up to now. Same runs, same split, two models:
+logs only vs logs + CPU/memory. Faults were started on purpose; the readings and the consequences are real.
+"""
+import json
+import random
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prediction as P  # noqa: E402
+import recommend as R  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+LAB = ROOT / "data" / "lab"
+HORIZON, SLO_MS = 20, 500
+M_LINE = re.compile(r"^M t=([\d.]+) mem=([\d.]+) cpu=([\d.]+)")
+L_LINE = re.compile(r"^L t=([\d.]+) (\w+) \S+ (.*)")
+LOG_FEATURES = [("lat_now", "average response {v:,.0f} ms"), ("lat_slope", "response time rose {v:,.0f} ms in 8 s"),
+                ("warns", "{v:,.0f} warning(s) in 10 s"), ("errors", "{v:,.0f} error line(s) in 10 s")]
+METRIC_FEATURES = [("mem", "memory at {v:,.0f}% of its limit"), ("mem_slope", "memory grew {v:,.1f} points in 8 s"),
+                   ("mem_steady", "memory climbed in {v:.0%} of the last 8 seconds"),
+                   ("cpu", "CPU at {v:,.0f}% of its limit"), ("cpu_slope", "CPU rose {v:,.0f} points in 8 s")]
+LOG_SCALE = {"lat_now", "lat_slope"}
+
+
+def read_run(run):
+    """-> (per-second table, application log lines, failure second or None, failure description)."""
+    metrics, logs = [], []
+    for n, line in enumerate((LAB / run["file"]).read_text(encoding="utf-8").splitlines(), 1):
+        if m := M_LINE.match(line):
+            metrics.append((int(float(m[1])), float(m[2]), float(m[3])))
+        elif m := L_LINE.match(line):
+            logs.append((n, float(m[1]), m[2], m[3]))
+    secs = sorted({s for s, _, _ in metrics})
+    t = pd.DataFrame(metrics, columns=["s", "mem", "cpu"]).groupby("s").last().reindex(range(secs[0], secs[-1] + 1)).ffill()
+    lat, warns, errs = {}, {}, {}
+    for _, ts, level, msg in logs:
+        s = int(ts)
+        if m := re.search(r"avg (\d+) ms", msg):
+            lat[s] = float(m[1])
+        elif level == "WARN":
+            warns[s] = warns.get(s, 0) + 1
+        elif level == "ERROR":
+            errs[s] = errs.get(s, 0) + 1
+    idx = t.index
+    t["lat"] = pd.Series(lat, dtype=float).reindex(idx).ffill().fillna(25)
+    t["warn_n"], t["err_n"] = pd.Series(warns, dtype=float).reindex(idx).fillna(0), pd.Series(errs, dtype=float).reindex(idx).fillna(0)
+    fail, what = None, None
+    slow = (t.lat > SLO_MS).rolling(3).sum() >= 3
+    if slow.any():
+        fail, what = int(slow.idxmax()), f"response time above {SLO_MS} ms for 3 s"
+    if run["oom_killed"] or run["exit_code"] == 137:
+        fail, what = min(fail or 10 ** 9, int(idx[-1]) + 1), "killed for running out of memory"
+    elif run["exit_code"] not in (0, 137) and fail is None:
+        fail, what = int(idx[-1]) + 1, "process crashed"
+    return t, logs, fail, what
+
+
+def features(t):
+    lat = t.lat.rolling(3, min_periods=1).mean()
+    f = pd.DataFrame(index=t.index)
+    f["lat_now"] = lat
+    f["lat_slope"] = (lat - lat.shift(8)).fillna(0).clip(lower=0)
+    f["warns"], f["errors"] = t.warn_n.rolling(10, min_periods=1).sum(), t.err_n.rolling(10, min_periods=1).sum()
+    for c in ("mem", "cpu"):
+        v = t[c].rolling(3, min_periods=1).mean()
+        f[c], f[c + "_slope"] = v, (v - v.shift(8)).fillna(0)
+    # a leak climbs second after second; a harmless spike jumps once and stays flat
+    f["mem_steady"] = (t.mem.diff() > 0.3).astype(float).rolling(8, min_periods=1).mean()
+    return f
+
+
+def matrix(f, names):
+    return np.column_stack([np.log1p(f[n].values) if n in LOG_SCALE else f[n].values for n, _ in names]).astype(float)
+
+
+def evaluate(parts, names):
+    cat = lambda rs: (np.vstack([matrix(r["f"][r["ok"]], names) for r in rs]), np.concatenate([r["y"][r["ok"]] for r in rs]))
+    (Xtr, ytr), (Xv, yv), (Xt, yt) = cat(parts["train"]), cat(parts["val"]), cat(parts["test"])
+    sc, lr = P.fit(Xtr, ytr)
+    pv, pt = lr.predict_proba(sc.transform(Xv))[:, 1], lr.predict_proba(sc.transform(Xt))[:, 1]
+    thr = P.best_f1_threshold(yv, pv)
+    res = P.scores(yt, pt, thr)
+    by_kind, false_runs, quiet_runs, alarms, early = {}, 0, 0, [], 0
+    for r in parts["test"]:
+        p = lr.predict_proba(sc.transform(matrix(r["f"], names)))[:, 1]
+        on = pd.Series((p >= thr) & r["ok"]).rolling(3).sum().ge(3).to_numpy()          # three seconds in a row
+        secs = r["f"].index.values
+        if r["fail"] is None:
+            quiet_runs += 1
+            false_runs += bool(on.any())
+            valid = on
+        else:
+            # a "warning" raised before the fault even began cannot be about it: it is a false alarm, never a success
+            start = random.Random(r["seed"]).uniform(25, 55)            # same first draw as lab/service.py
+            early += bool((on & (secs < start)).any())
+            valid = on & (secs >= start) & (secs < r["fail"])
+            k = by_kind.setdefault(r["kind"], dict(failures=0, warned=0, lead=[]))
+            k["failures"] += 1
+            if valid.any():
+                k["warned"] += 1
+                k["lead"].append(int(r["fail"] - secs[np.argmax(valid)]))
+        if valid.any():
+            i = int(np.argmax(valid))
+            alarms.append((r, i, float(p[i]), thr, sc, lr))
+    raw = dict(tp=round(res["precision"] * res["alarms"]), alarms=res["alarms"], positives=res["positives"], pr_auc=res["pr_auc"],
+               by_kind=by_kind, false_runs=false_runs, quiet_runs=quiet_runs, early=early, model=(sc, lr, thr))
+    return raw, alarms
+
+
+def cross_validate(data, names):
+    """4 folds by whole runs, so EVERY run is tested once by a model that never saw it. 8 repeats = 4 pairs of seeds."""
+    folds, alarms = [], []
+    for k in range(4):
+        test, val = {2 * k + 1, 2 * k + 2}, {2 * ((k + 1) % 4) + 1, 2 * ((k + 1) % 4) + 2}
+        part = {"test": [r for r in data if r["seed"] in test], "val": [r for r in data if r["seed"] in val],
+                "train": [r for r in data if r["seed"] not in test | val]}
+        raw, al = evaluate(part, names)
+        folds.append(raw)
+        alarms += al
+    return pool(folds), alarms
+
+
+def summarise(result):
+    return pool([result[0]])
+
+
+def pool(folds):
+    """add up the counts from one or more test sets."""
+    tp, al_n, pos = (sum(f[k] for f in folds) for k in ("tp", "alarms", "positives"))
+    kinds, leads = {}, []
+    for f in folds:
+        for k, v in f["by_kind"].items():
+            d = kinds.setdefault(k, dict(failures=0, warned=0, lead=[]))
+            d["failures"] += v["failures"]; d["warned"] += v["warned"]; d["lead"] += v["lead"]
+    for d in kinds.values():
+        leads += d["lead"]
+        d["median_lead_s"] = float(np.median(d.pop("lead"))) if d["warned"] else None
+    prec, rec = tp / max(al_n, 1), tp / max(pos, 1)
+    return dict(precision=round(prec, 4), recall=round(rec, 4), pr_auc=round(float(np.mean([f["pr_auc"] for f in folds])), 4),
+                failures=sum(d["failures"] for d in kinds.values()), warned_before=sum(d["warned"] for d in kinds.values()),
+                median_lead_s=float(np.median(leads)) if leads else None, by_fault=kinds,
+                healthy_runs_with_false_alarm=f"{sum(f['false_runs'] for f in folds)} of {sum(f['quiet_runs'] for f in folds)}",
+                alarmed_before_fault_began=sum(f["early"] for f in folds))
+
+
+def memory_eta(t, i):
+    """seconds until 100% memory at the recent growth rate (only if clearly growing)."""
+    recent = t.mem.iloc[max(i - 10, 0):i + 1].values
+    if len(recent) < 5:
+        return None
+    slope = np.polyfit(range(len(recent)), recent, 1)[0]
+    return float((100 - recent[-1]) / slope) if slope > 0.8 else None
+
+
+def replay(test, model, names):
+    """second-by-second record of ONE test run per kind (the lowest seed, not hand-picked), for the dashboard replay."""
+    sc, lr, thr = model
+    out = []
+    for r in sorted({r["kind"]: r for r in sorted(test, key=lambda r: -r["seed"])}.values(), key=lambda r: r["kind"]):
+        p = lr.predict_proba(sc.transform(matrix(r["f"], names)))[:, 1]
+        secs = r["f"].index.values
+        on = pd.Series((p >= thr) & r["ok"]).rolling(3).sum().ge(3).to_numpy()
+        fault = None if r["kind"] in ("healthy", "spike") else round(random.Random(r["seed"]).uniform(25, 55), 1)
+        good = on & (secs >= (fault if fault is not None else 10 ** 9))
+        first = lambda mask: int(secs[np.argmax(mask)]) if mask.any() else None
+        alarm, false_alarm = first(good), first(on & ~good)
+        shown = alarm if alarm is not None else false_alarm
+        why, actions = [], []
+        if shown is not None:
+            i = int(np.argmax(secs == shown))
+            x = matrix(r["f"].iloc[[i]], names)[0]
+            push = P.contributions(sc, lr, x)
+            why = [w["text"] for w in P.why_text(names, push, np.array([r["f"][n].iloc[i] for n, _ in names], dtype=float))]
+            top = names[int(np.argmax(push))][0]
+            ev = [dict(file=r["file"], lineStart=n, lineEnd=n, service="orders-api", severity=lv, text=msg)
+                  for n, ts, lv, msg in r["logs"] if ts <= shown][-3:]
+            driver = "memory growth" if top.startswith("mem") else "cpu or memory" if top.startswith("cpu") else "response time" if top.startswith("lat") else "error count"
+            actions = R.recommend(ev, driver=driver, probability=float(p[i]), level=P.tier(float(p[i]), thr, thr / 3))
+        lines = [dict(s=int(ts), line=n, level=lv, text=msg) for n, ts, lv, msg in r["logs"]]
+        out.append(dict(kind=r["kind"], seed=r["seed"], file=r["file"], threshold=round(float(thr), 3), fault_started=fault,
+                        failed_at=r["fail"], what_happened=r["what"], alarm_at=alarm, false_alarm_at=false_alarm,
+                        first_bad_log=next((l["s"] for l in lines if l["level"] in ("WARN", "ERROR")), None),
+                        why=why, actions=actions, lines=lines,
+                        points=[dict(s=int(s), mem=round(float(r["t"].mem.loc[s]), 1), cpu=round(float(r["t"].cpu.loc[s]), 1),
+                                     risk=round(100 * float(p[i]), 1)) for i, s in enumerate(secs)]))
+    return out
+
+
+def main():
+    runs = json.load(open(LAB / "runs.json"))
+    data = []
+    for run in runs:
+        t, logs, fail, what = read_run(run)
+        f = features(t)
+        secs = f.index.values
+        y = ((fail is not None) & (secs >= (fail or 0) - HORIZON) & (secs < (fail or 0))).astype(int)
+        ok = (secs < (fail if fail is not None else 10 ** 9)) & (secs >= 8)               # only before any failure
+        data.append(dict(run, t=t, f=f, logs=logs, fail=fail, what=what, y=y, ok=ok))
+    names = LOG_FEATURES + METRIC_FEATURES
+    dev, new = [r for r in data if r["seed"] <= 8], [r for r in data if r["seed"] > 8]
+    if new:   # headline = runs made AFTER the features and alarm rule were fixed: train 1-6, threshold on 7-8, test 9+
+        parts = {"train": [r for r in dev if r["seed"] <= 6], "val": [r for r in dev if r["seed"] > 6], "test": new}
+        logs_only = summarise(evaluate(parts, LOG_FEATURES))
+        raw = evaluate(parts, names)
+        both, alarms = summarise(raw), raw[1]
+        replays = replay(new, raw[0]["model"], names)
+        split = f"fresh test: {len(new)} runs made after the design was fixed; trained on the earlier {len(dev)}"
+    else:
+        logs_only, _ = cross_validate(dev, LOG_FEATURES)
+        both, alarms = cross_validate(dev, names)
+        replays = []
+        split = "4-fold by whole runs: every run tested once by a model that never saw it"
+
+    eta_err = []
+    for r, i, *_ in alarms:
+        if r["kind"] == "memory_leak" and r["fail"] and (eta := memory_eta(r["t"], i)) is not None:
+            eta_err.append(abs(eta - (r["fail"] - int(r["f"].index[i]))))
+    forecasts, shown = [], {}
+    for r, i, p, thr, sc, lr in sorted(alarms, key=lambda a: (a[0]["fail"] is None, a[0]["kind"], a[0]["seed"])):
+        group = r["kind"] if r["fail"] is not None else "false"
+        if shown.get(group, 0) >= (2 if group != "false" else 2):      # a mix: two per fault, plus two false alarms
+            continue
+        shown[group] = shown.get(group, 0) + 1
+        x = matrix(r["f"].iloc[[i]], names)[0]
+        push = P.contributions(sc, lr, x)
+        sec = int(r["f"].index[i])
+        why = P.why_text(names, push, np.array([r["f"][n].iloc[i] for n, _ in names], dtype=float))
+        top = [names[k][0] for k in np.argsort(-push)[:2]]
+        level = P.tier(p, thr, thr / 3)
+        ev = [dict(file=r["file"], lineStart=n, lineEnd=n, service="orders-api", severity=lv, text=msg)
+              for n, ts, lv, msg in r["logs"] if ts <= sec][-3:]
+        eta = memory_eta(r["t"], i)
+        driver = "memory growth" if top[0].startswith("mem") else "cpu or memory" if top[0].startswith("cpu") else "response time" if top[0].startswith("lat") else "error count"
+        ahead = r["fail"] - sec if r["fail"] is not None else None
+        forecasts.append(dict(
+            server=f"orders-api (run {r['kind'].replace('_', ' ')} #{r['seed']})", at=f"second {sec} of the run", probability=round(p, 3),
+            tier=level, why=why, evidence=ev, horizon=f"next {HORIZON} seconds",
+            time_to_threshold=f"memory full in about {eta:.0f} s at the current growth (estimate)" if eta else None,
+            happened=ahead is not None, happened_after_seconds=ahead, what_happened=r["what"],
+            series=[round(float(v), 1) for v in r["t"].mem.iloc[::2]], cpu_series=[round(float(v), 1) for v in r["t"].cpu.iloc[::2]],
+            actions=R.recommend(ev, driver=driver, probability=p, level=level)))
+    metrics = dict(unit="container x second", target=f"failure within the next {HORIZON} seconds", data="REAL container readings, faults injected on purpose",
+                   split=split, runs=len(runs), base_rate=None,
+                   logs_only=logs_only, logs_plus_metrics=both, model=both,
+                   memory_eta_median_error_s=float(np.median(eta_err)) if eta_err else None,
+                   lead_time=dict(failures=both["failures"], warned_before=both["warned_before"], median_seconds=both["median_lead_s"]))
+    json.dump(dict(dataset="Lab", validated=True, metrics=metrics, forecasts=forecasts, threshold=None, replay=replays,
+                   note="REAL CPU and memory readings from containers on this laptop; the faults were triggered on purpose. Small experiment: one toy service."),
+              open(P.OUT / "Lab.json", "w", encoding="utf-8"), default=lambda o: o.item() if hasattr(o, "item") else str(o))
+    print(f"runs {len(runs)}; failures by kind: " + str(pd.Series([r['kind'] for r in data if r['fail'] is not None]).value_counts().to_dict()))
+    for name, m in (("logs only", logs_only), ("logs + CPU/memory", both)):
+        print(f"\n{name}: precision {m['precision']} recall {m['recall']} PR-AUC {m['pr_auc']} | warned before {m['warned_before']}/{m['failures']} "
+              f"(median {m['median_lead_s']} s) | false alarms in healthy runs {m['healthy_runs_with_false_alarm']}")
+        print("  by fault:", m["by_fault"])
+    print("\nmemory time-to-full median error (s):", metrics["memory_eta_median_error_s"])
+
+
+if __name__ == "__main__":
+    main()

@@ -219,7 +219,7 @@ export function AskLogs({ dataset }: { dataset: DatasetId }) {
     } finally { setBusy(false); }
   };
   return (
-    <Section title="Ask the Logs (RAG)" hint="answers only from retrieved lines; counts come from the database, not the LLM">
+    <Section title="Ask the Logs (RAG)" hint="answers from agent results and logs; counts and full-text search run in Elasticsearch, not the LLM">
       <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void ask(q); }}>
         <input className="flex-1 rounded-md border border-[var(--line)] bg-[var(--panel)] px-3 py-2" value={q} maxLength={300}
           onChange={(e) => setQ(e.target.value)} placeholder="Why did error spikes happen?" aria-label="Question about the logs" />
@@ -235,7 +235,7 @@ export function AskLogs({ dataset }: { dataset: DatasetId }) {
             {r.parts.map((p) => <div className="contents" key={p.title}><dt className="font-bold text-[var(--accent)]">{p.title}</dt><dd className="break-words">{p.text}</dd></div>)}
           </dl>
           <div className="my-1 text-xs text-[var(--muted)]">dataset {r.dataset} ({r.dataset_reason}) · facts: {r.source} · short answer worded by {r.written_by}</div>
-          {r.citations.length ? <div className="text-xs font-bold uppercase text-[var(--muted)]">Evidence lines</div> : null}
+          {r.citations.length ? <div className="text-xs font-bold uppercase text-[var(--muted)]">Evidence lines (from our agent results and parsed logs)</div> : null}
           {r.citations.map((c) => <Line c={c} key={`${c.file}:${c.lineStart}`} />)}
           {r.searched ? (
             <div className="mt-2">
@@ -650,7 +650,7 @@ function LiveReplay() {
           <div className="text-xs font-bold uppercase text-[var(--muted)]">1. Logs arriving</div>
           <div className="min-h-[120px]">{lines.map((l) => <div className="font-mono text-xs" key={l.line} style={{ color: l.level === "INFO" ? undefined : "var(--danger)" }}>t={l.s}s [{l.level}] {l.text}</div>)}</div>
           <div className="mt-2 text-sm"><b>2. Anomaly in logs:</b> {seen(r.first_bad_log) ? `first warning/error at second ${r.first_bad_log}` : "none so far"}</div>
-          <div className="mt-1 text-sm"><b>3. Prediction:</b> {seen(alarm) ? <b style={{ color: "var(--danger)" }}>failure expected within 20 s (second {alarm})</b> : "no alarm"}</div>
+          <div className="mt-1 text-sm"><b>3. Prediction:</b> {seen(alarm) ? <b style={{ color: "var(--danger)" }}>failure expected soon: alarm raised at second {alarm}</b> : "no alarm"}</div>
           {seen(alarm) && r.why.length ? <div className="mt-1 text-sm"><b>Why:</b> {r.why.join("; ")}.</div> : null}
           {done ? <div className="mt-2 rounded-md border-2 p-2 text-sm font-black" style={{ borderColor: r.alarm_at !== null || r.failed_at === null ? "var(--accent)" : "var(--danger)" }}>{verdict}</div> : null}
         </div>
@@ -765,7 +765,7 @@ function LiveKafka() {
       <div className="grid gap-2 xl:grid-cols-2">
         {agent(1, "Collector: log lines", "lab.raw", <div>{d.lines?.map((l) => <div className="font-mono text-xs" key={l}>{l}</div>)}</div>)}
         {agent(2, "Detector agent", "lab.findings", d.findings?.length ? <div>{d.findings.map((f, i) => <div className="text-xs" key={i}>second {f.s}: {f.what}</div>)}</div> : <div className="text-xs">nothing unusual yet</div>)}
-        {agent(3, "Predictor agent", "lab.risk", alarm ? <div className="text-sm"><b style={{ color: "var(--danger)" }}>failure expected within 20 s (second {alarm.s})</b><div>Why: {alarm.why?.join("; ")}</div></div> : <div className="text-xs">no alarm</div>)}
+        {agent(3, "Predictor agent", "lab.risk", alarm ? <div className="text-sm"><b style={{ color: "var(--danger)" }}>failure expected soon: alarm raised at second {alarm.s}</b><div>Why: {alarm.why?.join("; ")}</div></div> : <div className="text-xs">no alarm</div>)}
         {agent(4, "Correlation agent", "lab.incidents", d.incident ? <div className="text-sm">{d.incident.alarms} signal(s) from {d.incident.agents.join(" + ")}, first: {d.incident.first}</div> : <div className="text-xs">no incident</div>)}
       </div>
       {d.actions?.length ? <div className="mt-2"><div className="mb-1 text-sm font-bold">5. Recommendation agent <code className="text-xs text-[var(--muted)]">lab.actions</code></div><Actions actions={d.actions} /></div> : null}

@@ -61,7 +61,7 @@ const requiredProductionToolchain: MilestoneDashboard["productionToolchain"] = [
   {
     name: "RAG",
     stage: "Natural language analysis",
-    role: "Uses retrieved Elasticsearch evidence to answer questions, explain incidents, and cite source log lines.",
+    role: "Answers from agent findings, adds Elasticsearch full-text matches and counts, and cites source log lines.",
     output: "Evidence-cited answers, incident summaries, and analyst queries"
   }
 ];

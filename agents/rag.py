@@ -19,7 +19,8 @@ LOG_WORDS = re.compile(r"error|warn|fail|log|spike|anomal|incident|servic|server
 METRICS = re.compile(r"\bcpu\b|memory (usage|use|high|consumption)|high memory|latency|response time|throughput|disk (usage|space used)|\bslow\b", re.I)
 STOP = set("why did do does the a an of in on is are was were happen happened show me find which what how many caused cause most "
            "yesterday today latest explain with cited log logs lines line and or to for from anomaly anomalies similar incidents "
-           "incident recurring should i my there any this that error errors spike spikes warning warnings failure failures".split())
+           "incident recurring should i my there any this that error errors spike spikes warning warnings failure failures "
+           "about has have been before after some when where tell give could would".split())
 HOW_SURE = {"known pattern": "Fairly sure what kind of problem this is: the message matches a pattern we know. The exact cause is not proven.",
             "unknown": "Not sure: we do not recognise these messages.",
             "weak: only trace or dump lines": "Low: only error-trace lines are available."}
@@ -28,7 +29,7 @@ HOW_SURE = {"known pattern": "Fairly sure what kind of problem this is: the mess
 def intent_of(q):
     if INJ.search(q) or not LOG_WORDS.search(q):
         return "offtopic"
-    for name, rx in (("forecast", r"predict|forecast|at risk|risk|fail next|will .*fail|about to"), ("metrics", METRICS), ("similar", r"similar|happened before|seen before|like this|again before"),
+    for name, rx in (("forecast", r"predict|forecast|at risk|\brisk\b|fail next|will .*fail|about to"), ("metrics", METRICS), ("similar", r"similar|happened before|seen before|like this|again before"),
                      ("todo", r"what should|what do i do|how (to|do i|can i) fix|next step|recommend|what to do"),
                      ("count", r"how many|which (service|server|node|component)|count"),
                      ("recurring", r"recurr|repeated|common|frequent|keep happening|\blist\b|show .*(failure|error|warning)"), ("count", r"\bmost\b|\btop\b"),

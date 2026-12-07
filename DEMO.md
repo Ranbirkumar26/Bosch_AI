@@ -83,8 +83,9 @@ BGL has no CPU/memory readings, so we recorded our own: a toy service in limited
 Fresh test (48 runs made after the design was fixed), logs only -> logs + CPU/memory:
 - failures warned in advance: 15 of 30 -> 22 of 30; memory leak 1 of 8 -> 8 of 8.
 - crash: 0 of 8 both ways. A sudden crash gives no warning, and we should not claim one.
-- false alarms in healthy runs: 13 of 18 -> 9 of 18. STILL HIGH. Say it. (Likely cause: 8 containers sharing one laptop
-  produce latency blips; not verified.)
+- false alarms in healthy runs: 13 of 18 -> 9 of 18. STILL HIGH. Say it. Re-test with only 2 containers
+  at once: still 9 of 19, so a busy laptop does not explain these. (It DID explain the alarms raised before a fault
+  began: 8 of 30 with 8 containers, 0 of 29 with 2.) The cause of the healthy-run false alarms is not known.
 - A warning raised before the fault even started counts as false (8 of 30 runs had one).
 - The memory-full time estimate is very close only because our leak grows in a straight line.
 One line to say: "Metrics turn memory leaks from invisible into predictable; they do not help with sudden crashes."
@@ -127,3 +128,10 @@ Collector, detector, predictor, correlator, recommender and archiver are separat
 
 ## Survives a reboot
     cd pipeline && docker compose --env-file ../.env up -d app      # dashboard + API on http://127.0.0.1:8000
+
+## Extra tests of the frozen lab model, and the BGL attempt
+- Quiet laptop, 48 new runs: 21 of 29 failures warned (logs only 13), false alarms in 9 of 19 healthy runs.
+- A second service shape never trained on, 24 runs: 11 of 15 warned (logs only 7), false alarms in 5 of 9 healthy runs.
+- BGL forecast: gradient boosting and more history features were tried, chosen on validation only; neither beat the
+  current model, so it stays. Early warning on a silent server is not achieved on this data.
+- Correlation on synthetic data gives 16 of 16 even with only the service link found in real logs (api <-> compute).

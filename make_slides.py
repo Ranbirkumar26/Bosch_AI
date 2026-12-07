@@ -59,7 +59,7 @@ def main():
 
     s = page(deck, "Agents and how they talk", "0:40-1:30")
     steps = [("Log Analysis", "parses, flags anomalies"), ("Team models", "sequence, session, line models"), ("Evaluator", "weighs models by test score"),
-             ("Correlation", "groups alarms into incidents"), ("Prediction", "failure risk with reasons"), ("Recommendation", "actions from rules")]
+             ("Correlation", "groups alarms into incidents"), ("Prediction", "failure risk with reasons"), ("Actions", "recommends from rules")]
     for i, (name, does) in enumerate(steps):
         card(s, .5 + i * 2.1, 1.5, 1.95, 1.9, name, [does], 13)
     card(s, .5, 3.8, 6, 2.9, "Live path (lab service)", ["collector, detector, predictor, correlator, recommender: separate processes",

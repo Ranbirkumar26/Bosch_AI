@@ -4,6 +4,7 @@
 It only flags. Nothing is retrained or changed automatically.
 """
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -60,9 +61,12 @@ def drift(df, last_hours=7 * 24, train_share=0.6):
     h0, h1 = df.hour.min(), df.hour.max()
     cut = h0 + int((h1 - h0) * train_share)
     train, recent = df[df.hour < cut], df[df.hour > h1 - last_hours]
-    new = float((~recent.tpl.isin(set(train.tpl))).mean())
+    # compare message OPENINGS with hex values and paths masked: whole strings are cut at a fixed length upstream, so the
+    # same message with a longer number would otherwise count as a new type
+    kind = {t: re.sub(r"(/[\w.#-]+)+", "/PATH", re.sub(r"\b(0x)?[0-9a-f#]*#[0-9a-f#]*\b", "#", t))[:32] for t in df.tpl.unique()}
+    new = float((~recent.tpl.map(kind).isin(set(train.tpl.map(kind)))).mean())
     was, now = float(train.bad.mean()), float(recent.bad.mean())
-    ratio = now / max(was, 1e-9)
+    ratio = (now + 1e-9) / (was + 1e-9)
     flags = []
     if new > 0.05:
         flags.append(f"{new:.0%} of recent lines are message types never seen in training")

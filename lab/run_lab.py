@@ -36,7 +36,8 @@ def one(job):
     finally:
         docker("rm", "-f", name, check=False)
     (OUT / f"{kind}_{seed}.log").write_text(logs, encoding="utf-8")
-    return dict(kind=kind, seed=seed, file=f"{kind}_{seed}.log", exit_code=state["ExitCode"], oom_killed=state["OOMKilled"])
+    return dict(kind=kind, seed=seed, file=f"{kind}_{seed}.log", exit_code=state["ExitCode"], oom_killed=state["OOMKilled"],
+                service=2)                       # 2 = idle seconds carry no response time
 
 
 if __name__ == "__main__":

@@ -85,6 +85,28 @@ def group(signals, gap):
     return incidents
 
 
+def evidence_graph(sig, root, limit=10):
+    """what supports the root-cause candidate: signals (who saw what, when), the log line behind each, and why they are linked."""
+    shown = sorted(sig, key=lambda s: (s["start"], -s["strength"]))[:limit]
+    if root not in shown:
+        shown = [root] + shown[:limit - 1]
+        shown.sort(key=lambda s: s["start"])
+    nodes, edges = [], []
+    for i, s in enumerate(shown):
+        nodes.append(dict(id=f"s{i}", type="signal", label=s["what"], server=s["server"], agent=s.get("source", "?"), at=str(s["start"]),
+                          severity=s["severity"], root=s is root))
+        if s["lines"]:
+            l = s["lines"][0]
+            nodes.append(dict(id=f"l{i}", type="line", label=f"{l['file']}:{l['lineStart']}", text=l.get("text", "")[:200], server=s["server"]))
+            edges.append(dict(source=f"l{i}", target=f"s{i}", why="cited by", minutes=0))
+        for j in range(i - 1, -1, -1):                      # nearest earlier signal it is linked to
+            if why := links(shown[j], s):
+                edges.append(dict(source=f"s{j}", target=f"s{i}", why=", ".join(why),
+                                  minutes=int((s["start"] - shown[j]["start"]).total_seconds() // 60)))
+                break
+    return dict(nodes=nodes, edges=edges, signals_shown=len(shown), signals_total=len(sig))
+
+
 def describe(inc, dataset, n):
     sig = inc["signals"]
     top = max(s["strength"] for s in sig)
@@ -111,7 +133,7 @@ def describe(inc, dataset, n):
         summary += f" {shared[0][1]} of {len(sig)} alarms name {shared[0][0]}: look there first."
     return dict(id=f"{dataset}-INC{n}", dataset=dataset, start=str(inc["start"]), end=str(inc["end"]), severity=severity,
                 servers=list(firsts), summary=summary, root_cause=root["server"],
-                agents=sorted({s.get("source", "?") for s in sig}),
+                agents=sorted({s.get("source", "?") for s in sig}), graph=evidence_graph(sig, root),
                 root_cause_note=("earliest strong signal among linked servers; a candidate, not proven" if many
                                  else "only one server involved"),
                 category=worst["category"], meaning=worst["meaning"], chain=chain, edges=edges,

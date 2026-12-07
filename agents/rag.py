@@ -5,8 +5,10 @@ reword the short answer in plain English, and its wording is thrown away if it c
 import json
 import re
 from pathlib import Path
+from typing import TypedDict
 
 import pandas as pd
+from langgraph.graph import END, START, StateGraph
 
 import explain as X
 from llm_client import INJ, sanitize
@@ -26,8 +28,17 @@ HOW_SURE = {"known pattern": "Fairly sure what kind of problem this is: the mess
             "weak: only trace or dump lines": "Low: only error-trace lines are available."}
 
 
+OVERVIEW = re.compile(r"what'?s (wrong|up|with|going on)|what is (wrong|up|going on)|is (everything|all|anything) (ok|okay|fine|wrong|broken)|"
+                      r"\bhealth|\bsummar|\boverview\b|\bstatus\b", re.I)
+SPECIFIC = re.compile(r"hdfs|bgl|openstack|nova|datanode|block|kernel|disk|image|cpu|memory|permission|spike|server|node", re.I)
+
+
 def intent_of(q):
-    if INJ.search(q) or not LOG_WORDS.search(q):
+    if INJ.search(q):
+        return "offtopic"
+    if OVERVIEW.search(q) and not SPECIFIC.search(q):
+        return "overview"
+    if not LOG_WORDS.search(q):
         return "offtopic"
     for name, rx in (("forecast", r"predict|forecast|at risk|\brisk\b|fail next|will .*fail|about to"), ("metrics", METRICS), ("similar", r"similar|happened before|seen before|like this|again before"),
                      ("todo", r"what should|what do i do|how (to|do i|can i) fix|next step|recommend|what to do"),
@@ -155,7 +166,35 @@ def parts(*pairs):
     return [dict(title=t, text=v) for t, v in pairs if v]
 
 
+class Ask(TypedDict, total=False):
+    q: str
+    selected: str
+    res: dict
+    path: list
+
+
+REWORD = ("why", "todo", "similar", "recurring")      # the rest are exact numbers, refusals or the overview list
+
+
 def answer(q, selected, es, frame, summary, llm):
+    """LangGraph: classify the question and gather facts, then let the LLM reword only where that is safe."""
+    def gather(state):
+        return {"res": facts_for(state["q"], state["selected"], es, frame, summary), "path": ["classify and retrieve"]}
+
+    def reword(state):
+        return {"res": plain_words(state["q"], state["res"], llm), "path": state["path"] + ["reword and ground-check"]}
+
+    graph = StateGraph(Ask)
+    graph.add_node("gather", gather)
+    graph.add_node("reword", reword)
+    graph.add_edge(START, "gather")
+    graph.add_conditional_edges("gather", lambda s: "reword" if s["res"]["intent"] in REWORD and s["res"]["parts"] else END, ["reword", END])
+    graph.add_edge("reword", END)
+    out = graph.compile().invoke({"q": q, "selected": selected})
+    return dict(out["res"], path=out["path"])
+
+
+def facts_for(q, selected, es, frame, summary):
     kind = intent_of(q)
     ds, reason = dataset_of(q, selected)
     base = dict(intent=kind, dataset=ds, dataset_reason=reason, citations=[], written_by="rules")
@@ -170,6 +209,8 @@ def answer(q, selected, es, frame, summary, llm):
                     parts=parts(("Real readings test", "The Risk Forecast section has a 'Live lab' with real CPU and memory readings from test containers."),
                                 ("What we do have", "A separate SYNTHETIC test set with made-up readings and planned failures: " + rows if rows else ""),
                                 ("What to do", "Connect a metrics source (CPU, memory, response time) next to the logs.")))
+    if kind == "overview":
+        return overview(base, summary)
     if kind == "forecast":
         return forecast(ds, base)
     if kind == "count":
@@ -186,7 +227,33 @@ def answer(q, selected, es, frame, summary, llm):
         res = with_search(q, ds, similar(f, s, base) if kind == "similar" else why(f, df, s, base, kind), es, f)
         if note:
             res["parts"].insert(0, dict(title="Which day", text=note))
-    return plain_words(q, res, llm)
+    return res
+
+
+def overview(base, summary):
+    """the whole picture across datasets, from what the agents already produced."""
+    rows, cites = [], []
+    for ds in ("BGL", "OpenStack", "HDFS"):
+        found = [f for f in summary(ds)["findings"] if f["type"] != "normal_spike"]
+        if not found:
+            rows.append((ds, "No problem flagged."))
+            continue
+        high = sum(f["severity"] == "High" for f in found)
+        top = max(found, key=lambda f: ({"High": 2, "Medium": 1}.get(f["severity"], 0), f["score"]))
+        text = f"{len(found)} problem(s) flagged, {high} rated High. Worst: {top['story']['what']}"
+        p = OUT / "risk" / f"{ds}.json"
+        if p.exists() and (fc := json.load(open(p, encoding="utf-8"))["forecasts"]):
+            text += f" Highest risk: {fc[0]['server']} ({fc[0]['tier']})."
+        rows.append((ds, text))
+        cites.append(top["evidence"][0])
+    card = OUT / "scorecard.json"
+    drift = json.load(open(card, encoding="utf-8")).get("drift") if card.exists() else None
+    if drift and drift["drifted"]:
+        rows.append(("Watch out", "The newest logs look different from what the BGL model learned: " + "; ".join(drift["reasons"]) + "."))
+    worst = rows[0][1].split("Worst: ")[-1].split(" Highest risk")[0]
+    return dict(base, dataset="all", dataset_reason="a general question, so I looked at all of them", source="all agent results",
+                answer=f"Yes, there are problems. The biggest one in BGL: {worst}",
+                citations=cites, parts=parts(*rows, ("Note", "These are old logs, so this is the picture at the end of each file.")))
 
 
 def forecast(ds, base):

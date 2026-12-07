@@ -36,7 +36,7 @@ with open(ROOT / "data/raw/bgl/BGL.log", encoding="utf-8", errors="replace") as 
 assert done == len(cites)
 
 replay = {r["kind"]: r for r in load("risk/Lab.json")["replay"]}
-assert len(replay) == 6 and all(r["seed"] > 8 for r in replay.values())          # never a training run
+assert len(replay) == 6 and all(r["seed"] >= 33 for r in replay.values())        # never a training or validation run
 assert all(0 <= p["risk"] <= 100 for r in replay.values() for p in r["points"])
 leak = replay["memory_leak"]
 assert leak["fault_started"] <= leak["alarm_at"] < leak["failed_at"] and leak["actions"]

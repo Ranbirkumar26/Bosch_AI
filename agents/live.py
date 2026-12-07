@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BROKERS = os.environ.get("KAFKA_BROKERS", "127.0.0.1:9092")
 TOPICS = ["lab.raw", "lab.findings", "lab.incidents", "lab.risk", "lab.actions"]
 KINDS = ["memory_leak", "cpu_overload", "slow_dependency", "crash", "spike", "healthy"]
-NAMES = PL.LOG_FEATURES + PL.METRIC_FEATURES
 SECONDS = 130
 BASE = pd.Timestamp("2000-01-01")                  # run seconds become timestamps for the correlation agent
 
@@ -58,7 +57,8 @@ class Predictor:
     """the frozen model on the same features as in training. A second is judged once a later second has started."""
 
     def __init__(self, model=None):
-        self.sc, self.lr, self.thr = model or joblib.load(ROOT / "outputs" / "models" / "lab.joblib")
+        saved = model or joblib.load(ROOT / "outputs" / "models" / "lab.joblib")
+        (self.sc, self.lr, self.thr), self.names = saved["model"], saved["names"]
         self.lines, self.done, self.streak, self.alarmed = [], -1, 0, False
 
     def feed(self, line):
@@ -78,18 +78,18 @@ class Predictor:
         if not new:
             return []
         f = PL.features(t)
-        p = self.lr.predict_proba(self.sc.transform(PL.matrix(f, NAMES)))[:, 1]
+        p = self.lr.predict_proba(self.sc.transform(PL.matrix(f, self.names)))[:, 1]
         out = []
         for s in new:
             i = f.index.get_loc(s)
             self.streak = self.streak + 1 if p[i] >= self.thr and s >= 8 else 0
-            msg = dict(s=int(s), risk=round(float(100 * p[i]), 1), mem=round(float(t.mem.iloc[i]), 1), cpu=round(float(t.cpu.iloc[i]), 1),
+            msg = dict(s=int(s), eta=PL.time_to_failure(t, i), risk=round(float(100 * p[i]), 1), mem=round(float(t.mem.iloc[i]), 1), cpu=round(float(t.cpu.iloc[i]), 1),
                        threshold=round(float(100 * self.thr), 1), alarm=False)
             if self.streak >= 3 and not self.alarmed:                      # first alarm of the run
                 self.alarmed = True
-                push = P.contributions(self.sc, self.lr, PL.matrix(f.iloc[[i]], NAMES)[0])
-                why = P.why_text(NAMES, push, np.array([f[n].iloc[i] for n, _ in NAMES], dtype=float))
-                msg.update(alarm=True, probability=float(p[i]), why=[w["text"] for w in why], top=NAMES[int(np.argmax(push))][0])
+                push = P.contributions(self.sc, self.lr, PL.matrix(f.iloc[[i]], self.names)[0])
+                why = P.why_text(self.names, push, np.array([f[n].iloc[i] for n, _ in self.names], dtype=float))
+                msg.update(alarm=True, probability=float(p[i]), why=[w["text"] for w in why], top=self.names[int(np.argmax(push))][0])
             out.append(msg)
         self.done = new[-1]
         return out

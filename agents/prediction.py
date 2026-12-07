@@ -63,6 +63,33 @@ def scores(y, s, thr):
                 positives=int(y.sum()), rows=int(len(y)))
 
 
+def eta(values, limit, min_slope):
+    """straight-line guess of the steps left until `values` reaches `limit`, only while it is clearly rising.
+    -> (steps, earliest, latest or None) or None. A guess, not a model: real growth is rarely straight."""
+    v = np.asarray(values, dtype=float)
+    if len(v) < 5 or v[-1] >= limit:
+        return None
+    x = np.arange(len(v))
+    slope, start = np.polyfit(x, v, 1)
+    if slope <= min_slope:
+        return None
+    err = np.sqrt(((v - (slope * x + start)) ** 2).sum() / max(len(v) - 2, 1) / ((x - x.mean()) ** 2).sum())
+    left = limit - v[-1]
+    low = slope - 2 * err
+    return float(left / slope), float(left / (slope + 2 * err)), float(left / low) if low > min_slope / 4 else None
+
+
+def eta_text(what, guess, unit="s"):
+    if not guess:
+        return None
+    steps, early, late = guess
+    if late is None:
+        span = f" ({early:.0f} {unit} or later)"
+    else:
+        span = f" ({early:.0f}-{late:.0f} {unit})" if round(late) > round(early) else ""
+    return f"{what} in about {steps:.0f} {unit}{span}, straight-line guess"
+
+
 def why_text(names, push, values, n=3):
     order = np.argsort(-push)[:n]
     return [dict(feature=names[i][0], text=names[i][1].format(v=values[i]), push=round(float(push[i]), 2)) for i in order if push[i] > 0 and values[i] > 0]

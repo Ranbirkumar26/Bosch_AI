@@ -51,6 +51,10 @@ CASES = [
     ("Why did errors happen on 30 Feb?", "BGL", "why", "BGL", r"no flagged problem", False),
     ("What will fail next?", "BGL", "forecast", "BGL", r"came true", True),
     ("Which server is at risk?", "HDFS", "forecast", "HDFS", r"NOT VALIDATED", True),
+    ("What's wrong with my logs?", None, "overview", "all", r"OpenStack: \d", True),
+    ("What's with your logs?", "HDFS", "overview", "all", r"BGL: \d", True),
+    ("Is everything ok?", None, "overview", "all", r"rated High", True),
+    ("Give me a summary of the system health", None, "overview", "all", r"Highest risk", True),
 ]
 
 

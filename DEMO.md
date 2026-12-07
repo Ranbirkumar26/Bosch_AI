@@ -77,17 +77,16 @@ Say honestly:
 - Actions are suggestions for a person. Nothing is executed.
 
 ## Live lab: real CPU and memory readings (Risk Forecast > "Live lab")
-    python lab/run_lab.py 8 1 && python lab/run_lab.py 8 9      # about 30 min of containers; already done
-    python agents/prediction_lab.py
+    python agents/prediction_lab.py        # recordings: data/lab (train), lab_quiet (choose), lab_test (test)
 BGL has no CPU/memory readings, so we recorded our own: a toy service in limited containers, faults started on purpose.
-Fresh test (48 runs made after the design was fixed), logs only -> logs + CPU/memory:
-- failures warned in advance: 15 of 30 -> 22 of 30; memory leak 1 of 8 -> 8 of 8.
-- crash: 0 of 8 both ways. A sudden crash gives no warning, and we should not claim one.
-- false alarms in healthy runs: 13 of 18 -> 9 of 18. STILL HIGH. Say it. Re-test with only 2 containers
-  at once: still 9 of 19, so a busy laptop does not explain these. (It DID explain the alarms raised before a fault
-  began: 8 of 30 with 8 containers, 0 of 29 with 2.) The cause of the healthy-run false alarms is not known.
-- A warning raised before the fault even started counts as false (8 of 30 runs had one).
-- The memory-full time estimate is very close only because our leak grows in a straight line.
+48 FRESH test runs, recorded after the fixes below, logs only -> logs + CPU/memory:
+- failures warned in advance: 15 of 31 -> 23 of 31; memory leak 0 of 8 -> 8 of 8.
+- sudden crash: 0 of 8 both ways. It gives no warning and we do not claim one.
+- false alarms in healthy runs: 3 of 17. Before the fixes it was 9 of 18. Two causes found and fixed: our test service
+  logged an idle second as "1000 ms", and a harmless memory-hungry job looked like a leak.
+- a second service shape never trained on (24 runs): 12 of 16 warned, no false alarm in 8 healthy runs.
+- memory-full guess: typically within 1 s, only because our leak grows evenly. A response-time guess was tried and
+  dropped: its error (about 10 s) is bigger than the warning itself (about 7 s).
 One line to say: "Metrics turn memory leaks from invisible into predictable; they do not help with sudden crashes."
 
 ## Day 2 Milestone 2: end-to-end demo (5 minutes)
@@ -105,8 +104,8 @@ backend, open http://127.0.0.1:5173. Do not run it during the talk.
 5. Ask the Logs: "What will fail next?" (30 s).
 
 Say honestly: the replay is a recorded run, not live; the lab service is a toy and the faults were triggered on purpose;
-9 of 18 healthy lab runs had a false alarm; the agents run in sequence from one script and exchange files, they are not
-independent long-running services.
+3 of 17 healthy lab runs still had a false alarm; in the batch path the agents run in sequence (a LangGraph graph) and
+exchange files, only the live lab path runs them as separate services.
 
 Team models in correlation: D (BGL lines) and C (HDFS blocks) now feed the Correlation Agent; only models that pass the
 Evaluator's trust gate. Incidents show "found by". Good example (Incidents > BGL): about a thousand I/O nodes lost their
@@ -129,9 +128,29 @@ Collector, detector, predictor, correlator, recommender and archiver are separat
 ## Survives a reboot
     cd pipeline && docker compose --env-file ../.env up -d app      # dashboard + API on http://127.0.0.1:8000
 
-## Extra tests of the frozen lab model, and the BGL attempt
-- Quiet laptop, 48 new runs: 21 of 29 failures warned (logs only 13), false alarms in 9 of 19 healthy runs.
-- A second service shape never trained on, 24 runs: 11 of 15 warned (logs only 7), false alarms in 5 of 9 healthy runs.
-- BGL forecast: gradient boosting and more history features were tried, chosen on validation only; neither beat the
-  current model, so it stays. Early warning on a silent server is not achieved on this data.
+## The BGL attempt
+- Gradient boosting and more history features were tried, chosen on validation only; neither beat the current model.
 - Correlation on synthetic data gives 16 of 16 even with only the service link found in real logs (api <-> compute).
+
+## Why the two weak results are weak (measured)
+**Real BGL forecast**
+- 33 of the 62 failures in the test period started in hours when 5 or more midplanes failed together (a shared file
+  system mount). 15 of the 28 failure hours had almost no warning anywhere in the system during the 3 hours before.
+- 32 of 62 failures had no warning on that midplane in the previous 3 hours.
+- The test failures are nearly all one kind (62 of 65), and the validation period had only one of that kind, so the
+  alarm level was set on different failures. Failures also became much rarer (1.35% of hours, later 0.16%).
+- So the limit is mostly the data: much of it gives no earlier sign.
+
+**Lab false alarms (the 17 seen before the fix, all explained)**
+- 9: a bug in our test service: a second in which no request arrived was logged as "1000 ms". Fixed.
+- 8: a harmless job that takes a lot of memory looked like a leak.
+
+Person E (Evaluator) is now covered by us; nothing is waiting to be merged.
+
+## Stretch goals (where to click)
+- Root cause with evidence graph: Incidents section, and BGL story card 3.
+- Time to failure: Replay or Live tab, "memory full in about N s" (straight-line guess).
+- Natural language: Ask the Logs, "What's wrong with my logs?".
+- Service health and risk: tiles under the agent strip (status covers the last 7 days of the data).
+- Agent framework: LangGraph runs the workflow (`agents/run_demo.py`) and the question answering (`agents/rag.py`).
+  The live agents are separate processes talking over Kafka. CrewAI is not used.

@@ -31,7 +31,7 @@ type Analysis = {
 };
 type Tool = { name: string; status: string; documents?: number | null };
 type Model = { owner: string; model: string; data: string; task: string; precision: number; recall: number; f1: number; note: string };
-type Answer = { answer: string; source: string; written_by?: string; dataset: string; dataset_reason: string; parts: { title: string; text: string }[]; citations: Cite[]; matches?: (Cite & { marks: string[] })[]; searched?: { words: string[]; available: boolean } };
+type Answer = { answer: string; source: string; written_by?: string; dataset: string; dataset_reason: string; parts: { title: string; text: string }[]; citations: Cite[]; path?: string[]; matches?: (Cite & { marks: string[] })[]; searched?: { words: string[]; available: boolean } };
 
 const names: Record<DatasetId, string> = { hdfs: "HDFS", openstack: "OpenStack", bgl: "BGL" };
 const color = { High: "var(--danger)", Medium: "var(--warn)", Info: "var(--muted)" };
@@ -204,7 +204,7 @@ export function ServerTrends({ dataset }: { dataset: DatasetId }) {
   );
 }
 
-const examples = ["What will fail next?", "Why did error spikes happen?", "Which services caused most warnings?", "Show recurring OpenStack nova failures", "Explain the BGL kernel anomaly with cited lines"];
+const examples = ["What's wrong with my logs?", "What will fail next?", "Why did error spikes happen?", "Which services caused most warnings?", "Show recurring OpenStack nova failures", "Explain the BGL kernel anomaly with cited lines"];
 
 export function AskLogs({ dataset }: { dataset: DatasetId }) {
   const [q, setQ] = useState("");
@@ -234,7 +234,7 @@ export function AskLogs({ dataset }: { dataset: DatasetId }) {
           <dl className="my-2 grid gap-x-3 gap-y-2 text-sm md:grid-cols-[170px_minmax(0,1fr)]">
             {r.parts.map((p) => <div className="contents" key={p.title}><dt className="font-bold text-[var(--accent)]">{p.title}</dt><dd className="break-words">{p.text}</dd></div>)}
           </dl>
-          <div className="my-1 text-xs text-[var(--muted)]">dataset {r.dataset} ({r.dataset_reason}) · facts: {r.source} · short answer worded by {r.written_by}</div>
+          <div className="my-1 text-xs text-[var(--muted)]">dataset {r.dataset} ({r.dataset_reason}) · facts: {r.source} · short answer worded by {r.written_by}{r.path ? ` · steps: ${r.path.join(" → ")}` : ""}</div>
           {r.citations.length ? <div className="text-xs font-bold uppercase text-[var(--muted)]">Evidence lines (from our agent results and parsed logs)</div> : null}
           {r.citations.map((c) => <Line c={c} key={`${c.file}:${c.lineStart}`} />)}
           {r.searched ? (
@@ -351,12 +351,12 @@ type Risk = {
   metrics: null | {
     model: { precision: number; recall: number; pr_auc: number }; base_rate: number | null; came_true_by_tier?: Record<string, string>;
     lead_time: { bursts_started?: number; failures?: number; warned_before: number; median_hours?: number; median_minutes?: number; median_seconds?: number; warned_while_quiet?: number };
-    logs_only?: LabScore; logs_plus_metrics?: LabScore; memory_eta_median_error_s?: number | null; extra_tests?: Extra[];
+    logs_only?: LabScore; logs_plus_metrics?: LabScore; memory_eta_median_error_s?: number | null; extra_tests?: Extra[]; eta_errors?: Record<string, { alarms: number; median_error_s: number | null }>;
   };
 };
 type Incident = {
   id: string; summary: string; severity: "High" | "Medium"; category: string; meaning: string; root_cause: string; root_cause_note: string;
-  agents: string[]; chain: { server: string; after_minutes: number }[]; edges: { source: string; target: string; minutes: number; why: string[] }[];
+  agents: string[]; graph?: Graph; chain: { server: string; after_minutes: number }[]; edges: { source: string; target: string; minutes: number; why: string[] }[];
   timeline: { at: string; server: string; what: string; severity: string }[]; evidence: Cite[]; actions: Action[];
 };
 
@@ -438,6 +438,7 @@ export function RiskForecast({ dataset }: { dataset: DatasetId }) {
       <Pick value={name} options={[names[dataset], "Synthetic", "Lab"]} onPick={setSrc} />
       {r ? (
         <>
+          {m?.eta_errors ? <div className="mb-2 text-xs">Time-to-failure guess, typical error at the moment of the alarm: {Object.entries(m.eta_errors).map(([k, v]) => `${k.replaceAll("_", " ")} ${v.median_error_s ?? "-"} s (${v.alarms} alarms)`).join(" · ")}. Only the memory guess is shown on forecasts: the response-time one is too inaccurate to use. The injected leak grows evenly; real ones may not.</div> : null}
           <div className={`${inner} mb-2 text-sm`} style={{ borderColor: r.validated ? undefined : "var(--warn)" }}>
             {r.note}
             {m?.logs_only && m.logs_plus_metrics ? <LabCompare a={m.logs_only} b={m.logs_plus_metrics} eta={m.memory_eta_median_error_s} extra={m.extra_tests} /> : m ? (
@@ -479,6 +480,62 @@ export function RiskForecast({ dataset }: { dataset: DatasetId }) {
   );
 }
 
+type Graph = {
+  nodes: { id: string; type: "signal" | "line"; label: string; text?: string; server: string; agent?: string; at?: string; severity?: string; root?: boolean }[];
+  edges: { source: string; target: string; why: string; minutes: number }[]; signals_shown: number; signals_total: number;
+};
+
+// time runs left to right; each server has its own row; the log line behind a signal sits under it
+function EvidenceGraph({ g }: { g?: Graph }) {
+  if (!g?.nodes.length) return null;
+  const signals = g.nodes.filter((n) => n.type === "signal");
+  const servers = [...new Set(signals.map((n) => n.server))];
+  const W = 190, H = 96, left = 130;
+  const at: Record<string, { x: number; y: number }> = {};
+  signals.forEach((n, i) => { at[n.id] = { x: left + i * W, y: 20 + servers.indexOf(n.server) * H }; });
+  g.nodes.filter((n) => n.type === "line").forEach((n) => { const s = at[`s${n.id.slice(1)}`]; at[n.id] = { x: s.x, y: s.y + 54 }; });
+  const width = left + signals.length * W;
+  const height = 20 + servers.length * H;
+  const cut = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+  return (
+    <div className="rounded-md border border-[var(--line)] bg-[var(--surface)] p-3">
+      <div className="text-xs font-bold uppercase text-[var(--accent)]">Evidence graph: why this root-cause candidate</div>
+      <div className="overflow-x-auto">
+        <svg width={width} height={height} role="img" aria-label="evidence graph of the incident">
+          {servers.map((s, i) => <text key={s} x={4} y={44 + i * H} fontSize={10} fill="var(--muted)">{cut(s, 20)}</text>)}
+          {g.edges.map((e, i) => {
+            const a = at[e.source], b = at[e.target];
+            const cited = e.why === "cited by";
+            const x1 = cited ? a.x + 80 : a.x + 168, y1 = cited ? a.y : a.y + 20, x2 = cited ? b.x + 80 : b.x, y2 = cited ? b.y + 40 : b.y + 20;
+            return (
+              <g key={i}>
+                <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={cited ? "var(--line)" : "var(--accent)"} strokeWidth={cited ? 1 : 2} strokeDasharray={cited ? "3 3" : undefined} />
+                {cited ? null : <><circle cx={x2} cy={y2} r={3} fill="var(--accent)" />
+                  <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 4} fontSize={9} textAnchor="middle" fill="var(--muted)">+{e.minutes}m</text></>}
+                <title>{`${e.why}${cited ? "" : `, ${e.minutes} min later`}`}</title>
+              </g>
+            );
+          })}
+          {g.nodes.map((n) => n.type === "signal" ? (
+            <g key={n.id}>
+              <rect x={at[n.id].x} y={at[n.id].y} width={168} height={40} rx={6} fill="var(--panel)" stroke={n.root ? "var(--danger)" : "var(--line)"} strokeWidth={n.root ? 2.5 : 1} />
+              <text x={at[n.id].x + 6} y={at[n.id].y + 15} fontSize={10} fontWeight={700} fill={n.root ? "var(--danger)" : "var(--ink)"}>{n.root ? "ROOT? " : ""}{cut(n.agent ?? "", n.root ? 20 : 26)}</text>
+              <text x={at[n.id].x + 6} y={at[n.id].y + 30} fontSize={10} fill="var(--ink)">{cut(n.label, 28)}</text>
+              <title>{`${n.at?.slice(0, 16)} · ${n.server}\n${n.label}`}</title>
+            </g>
+          ) : (
+            <g key={n.id}>
+              <text x={at[n.id].x + 80} y={at[n.id].y + 10} fontSize={9} textAnchor="middle" fill="var(--accent)" fontFamily="monospace">{cut(n.label, 30)}</text>
+              <title>{n.text}</title>
+            </g>
+          ))}
+        </svg>
+      </div>
+      <div className="text-xs text-[var(--muted)]">{g.signals_shown} of {g.signals_total} signals shown. Hover for details. Lines mean "linked and close in time", not proof of cause.</div>
+    </div>
+  );
+}
+
 function Flow({ chain, edges }: { chain: Incident["chain"]; edges: Incident["edges"] }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -509,6 +566,7 @@ export function Incidents({ dataset }: { dataset: DatasetId }) {
             <summary className="cursor-pointer text-sm"><b style={{ color: tierColor[x.severity] }}>{x.severity.toUpperCase()}</b> · <b>{x.category}</b> · {x.summary}
               <span className="ml-2 rounded bg-[var(--accent-soft)] px-2 text-xs font-bold text-[var(--accent)]">found by: {x.agents.join(" + ")}</span></summary>
             <div className="mt-2"><Flow chain={x.chain} edges={x.edges} /></div>
+            <div className="mt-2"><EvidenceGraph g={x.graph} /></div>
             <div className="mt-2 text-sm"><b>Root-cause candidate:</b> {x.root_cause} ({x.root_cause_note}). <b>Could mean:</b> {x.meaning}</div>
             <div className="mt-2 text-xs">{x.timeline.map((t, j) => <div key={j}><span className="font-mono">{t.at.slice(5, 16)}</span> · <b>{t.server}</b> · {t.what}</div>)}</div>
             <div className="mt-2"><Actions actions={x.actions} /></div>
@@ -546,11 +604,11 @@ export function TeamModels() {
   );
 }
 
-type Step = { agent: string; does: string; section: string; output: string; seconds: number | null; ok: boolean; ran_at: string };
+type Step = { agent: string; does: string; section: string; output: string; seconds: number | null; ok: boolean; ran_at: string; skipped?: boolean };
 type Replay = {
   kind: string; seed: number; file: string; threshold: number; fault_started: number | null; failed_at: number | null; what_happened: string | null;
   alarm_at: number | null; false_alarm_at: number | null; first_bad_log: number | null; why: string[]; actions: Action[];
-  lines: { s: number; line: number; level: string; text: string }[]; points: { s: number; mem: number; cpu: number; risk: number }[];
+  lines: { s: number; line: number; level: string; text: string }[]; points: { s: number; mem: number; cpu: number; risk: number; eta?: string | null }[];
 };
 type Story = {
   server: string; as_of: string; note: string;
@@ -571,7 +629,7 @@ function Workflow() {
     <div>
       <div className="flex flex-wrap items-stretch gap-2">
         {steps.map((s, i) => (
-          <a className={`${inner} block w-44 text-xs no-underline`} href={`#${s.section}`} key={s.agent} style={{ borderColor: s.ok ? undefined : "var(--danger)" }}>
+          <a className={`${inner} block w-44 text-xs no-underline`} href={`#${s.section}`} key={s.agent} style={{ borderColor: s.ok ? undefined : "var(--danger)", opacity: s.skipped ? 0.55 : 1 }}>
             <div className="font-black" style={{ color: s.ok ? "var(--accent)" : "var(--danger)" }}>{i + 1}. {s.agent}</div>
             <div className="text-[var(--muted)]">{s.does}</div>
             <div className="mt-1 font-bold text-[var(--ink)]">{s.output}</div>
@@ -579,13 +637,13 @@ function Workflow() {
           </a>
         ))}
       </div>
-      <div className="mt-1 text-xs text-[var(--muted)]">Last full run: {steps[0].ran_at}</div>
+      <div className="mt-1 text-xs text-[var(--muted)]">Last full run: {steps[0].ran_at}. Orchestrated as a LangGraph graph: one node per agent; faded = skipped by the graph.</div>
     </div>
   );
 }
 
 function LiveReplay() {
-  const lab = useApi<{ replay?: Replay[] }>("/api/risk/Lab");
+  const lab = useApi<{ replay?: Replay[]; metrics?: { test_runs?: number; model: LabScore } }>("/api/risk/Lab");
   const [kind, setKind] = useState("memory_leak");
   const [now, setNow] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -652,11 +710,12 @@ function LiveReplay() {
           <div className="mt-2 text-sm"><b>2. Anomaly in logs:</b> {seen(r.first_bad_log) ? `first warning/error at second ${r.first_bad_log}` : "none so far"}</div>
           <div className="mt-1 text-sm"><b>3. Prediction:</b> {seen(alarm) ? <b style={{ color: "var(--danger)" }}>failure expected soon: alarm raised at second {alarm}</b> : "no alarm"}</div>
           {seen(alarm) && r.why.length ? <div className="mt-1 text-sm"><b>Why:</b> {r.why.join("; ")}.</div> : null}
+          {!done && data[data.length - 1]?.eta ? <div className="mt-1 text-sm font-bold" style={{ color: "var(--warn)" }}>Time to failure: {data[data.length - 1].eta}</div> : null}
           {done ? <div className="mt-2 rounded-md border-2 p-2 text-sm font-black" style={{ borderColor: r.alarm_at !== null || r.failed_at === null ? "var(--accent)" : "var(--danger)" }}>{verdict}</div> : null}
         </div>
       </div>
       {seen(alarm) ? <div className="mt-2"><div className="mb-1 text-sm font-bold">4. Recommendation</div><Actions actions={r.actions} /></div> : null}
-      <div className="mt-2 text-xs text-[var(--muted)]">Recorded run replayed at about 7x speed, not live. Real container readings from a toy service; the fault was triggered on purpose. The model never saw this run (first test run of each kind, not hand-picked). Across all 48 test runs: 22 of 30 failures warned, but 9 of 18 healthy runs had a false alarm.</div>
+      <div className="mt-2 text-xs text-[var(--muted)]">Recorded run replayed at about 7x speed, not live. Real container readings from a toy service; the fault was triggered on purpose. The model never saw this run (first test run of each kind, not hand-picked).{lab?.metrics ? ` Across all ${lab.metrics.test_runs} test runs: ${lab.metrics.model.warned_before} of ${lab.metrics.model.failures} failures warned, and ${lab.metrics.model.healthy_runs_with_false_alarm} healthy runs had a false alarm.` : ""}</div>
     </div>
   );
 }
@@ -697,6 +756,7 @@ function RealStory() {
       </StoryCard>
       <StoryCard n={3} title="Incident" agent={s.incident.agent}>
         {i ? <div className="text-sm">{i.summary} <b>Could mean:</b> {i.meaning} <b>Root-cause candidate:</b> {i.root_cause} ({i.root_cause_note}). <b>Found by:</b> {i.agents.join(" + ")}.</div> : <div className="text-sm">{s.incident.missing}</div>}
+        {i ? <div className="mt-2"><EvidenceGraph g={i.graph} /></div> : null}
         {s.incident.agreed.length ? <div className="mt-1 text-xs"><b>Elsewhere this week, {s.incident.agreed.length} incidents were seen by both the Log Analysis Agent and model D</b>, for example: {s.incident.agreed[0]}</div> : null}
       </StoryCard>
       <Cascade />
@@ -718,7 +778,7 @@ function RealStory() {
 
 type LiveState = {
   run: number; kafka: boolean; kind?: string; lines?: string[]; finished?: boolean; oom_killed?: boolean; exit_code?: number;
-  findings?: { s: number; what: string }[]; risk?: { s: number; risk: number; mem: number; cpu: number; threshold: number; alarm: boolean; why?: string[] }[];
+  findings?: { s: number; what: string }[]; risk?: { s: number; risk: number; mem: number; cpu: number; threshold: number; alarm: boolean; why?: string[]; eta?: string | null }[];
   incident?: { alarms: number; agents: string[]; first: string } | null; actions?: Action[];
 };
 
@@ -746,6 +806,7 @@ function LiveKafka() {
       <div className="mb-2 flex flex-wrap items-center gap-3 text-sm">
         <b style={{ color: d.finished ? "var(--muted)" : "var(--danger)" }}>{d.finished ? "FINISHED" : "● LIVE"}</b>
         <span>{kinds[d.kind ?? ""] ?? d.kind} · second {last?.s ?? 0}{last ? ` · memory ${last.mem}% · CPU ${last.cpu}% · failure risk ${last.risk}%` : ""}</span>
+        {!d.finished && last?.eta ? <b style={{ color: "var(--warn)" }}>Time to failure: {last.eta}</b> : null}
         {d.finished ? <b>{d.oom_killed ? "container killed: out of memory" : d.exit_code ? "service crashed" : "service stopped normally"}</b> : null}
       </div>
       <div className={`${inner} mb-2`}>
@@ -783,8 +844,39 @@ function Cascade() {
       <summary className="cursor-pointer text-sm"><b style={{ color: "var(--warn)" }}>SYNTHETIC example:</b> one root cause, several services (the real case above involves one server)</summary>
       <div className="mt-2 text-sm">{x.summary}</div>
       <div className="mt-2"><Flow chain={x.chain} edges={x.edges} /></div>
+      <div className="mt-2"><EvidenceGraph g={x.graph} /></div>
       <div className="mt-2"><Actions actions={x.actions} /></div>
     </details>
+  );
+}
+
+type Health = { items: { name: string; status: string; reason: string; as_of: string; section: string }[]; hidden: number; counts: Record<string, number>; note: string };
+const healthColor: Record<string, string> = { Incident: "var(--danger)", "At risk": "var(--warn)", Watch: "var(--muted)", Healthy: "var(--accent)" };
+
+export function ServiceHealth({ dataset }: { dataset: DatasetId }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => setSrc(""), [dataset]);
+  const name = src || names[dataset];
+  const h = useApi<Health>(`/api/health/${name}`);
+  return (
+    <Section title="Service health and risk" hint="click a tile to see the evidence">
+      <Pick value={name} options={["BGL", "OpenStack", "HDFS"]} onPick={setSrc} />
+      {h ? (
+        <>
+          <div className="mb-2 flex flex-wrap gap-3 text-sm">{Object.entries(h.counts).map(([k, v]) => <span key={k}><span style={{ color: healthColor[k] }}>● </span><b>{v}</b> {k.toLowerCase()}</span>)}</div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {h.items.map((x) => (
+              <a className={`${inner} block text-xs no-underline`} href={`#${x.section}`} key={x.name} style={{ borderLeft: `6px solid ${healthColor[x.status]}` }}>
+                <div className="flex justify-between gap-2"><b className="text-sm text-[var(--ink)]">{x.name}</b><b style={{ color: healthColor[x.status] }}>{x.status}</b></div>
+                <div className="mt-1 text-[var(--ink)]">{x.reason}</div>
+                <div className="mt-1 text-[var(--muted)]">as of {x.as_of}</div>
+              </a>
+            ))}
+          </div>
+          <div className="mt-2 text-xs text-[var(--muted)]">{h.hidden ? `${h.hidden} more not shown (worst first). ` : ""}{h.note}</div>
+        </>
+      ) : <div className={inner}>Loading…</div>}
+    </Section>
   );
 }
 

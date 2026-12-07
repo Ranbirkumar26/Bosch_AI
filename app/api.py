@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agents"))
+import health  # noqa: E402
 import rag  # noqa: E402
 from llm_client import Client, load_env  # noqa: E402
 
@@ -325,6 +326,13 @@ def live():
         threading.Thread(target=live_consume, name="live", daemon=True).start()
     with LIVE_LOCK:
         return dict(LIVE, kafka=port_open(KAFKA))
+
+
+@app.get("/api/health/{name}")
+def service_health(name: str):
+    if name not in NAMES:
+        raise HTTPException(404, "unknown dataset")
+    return health.board(name, feedback())
 
 
 @app.get("/api/scorecard")

@@ -8,3 +8,5 @@ scikit-learn==1.5.1
 joblib==1.4.2
 drain3==0.9.11
 kafka-python==3.0.13
+langgraph==1.2.25
+langchain-core==1.9.2

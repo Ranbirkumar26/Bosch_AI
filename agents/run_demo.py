@@ -5,12 +5,15 @@
 -> outputs/workflow.json (steps, counts, seconds) and outputs/story_BGL.json
 """
 import json
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import TypedDict
 
 import pandas as pd
+from langgraph.graph import END, START, StateGraph
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import correlation as C  # noqa: E402
@@ -20,6 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "outputs"
 RAW = ROOT / "data" / "raw" / "bgl" / "BGL.log"
 HISTORY = pd.Timedelta("7D")
+
+
+class State(TypedDict):
+    done: list                      # one record per agent that has had its turn
 
 
 def load(path):
@@ -152,25 +159,71 @@ STEPS = [
 ]
 
 
-def main():
-    steps = list(STEPS)
-    if "--publish" in sys.argv:
-        steps.append(("Pipeline publish", "Kafka -> Elasticsearch", "pipeline", ["pipeline/indexer.py"], lambda: "results indexed"))
-    done = []
-    for agent, does, section, cmd, count in steps:
-        print(f"-> {agent}: {does}", flush=True)
-        t0 = time.time()
-        ok = cmd is None or subprocess.run([sys.executable, *cmd], cwd=ROOT).returncode == 0
-        seconds = round(time.time() - t0, 1) if cmd else None
-        try:
-            out = count()
-        except Exception as e:                                   # no output at all
-            out, ok = f"no output ({type(e).__name__})", False
-        if not ok:
-            out = f"FAILED; showing the last good output: {out}"
-        done.append(dict(agent=agent, does=does, section=section, output=out, seconds=seconds, ok=ok, ran_at=time.strftime("%Y-%m-%d %H:%M")))
-        json.dump(done, open(OUT / "workflow.json", "w", encoding="utf-8"))
-        print(f"   {out}" + (f" ({seconds} s)" if seconds else ""), flush=True)
+def kafka_up():
+    try:
+        with socket.create_connection(("127.0.0.1", 9092), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def skip_reason(agent, argv):
+    """decisions the workflow takes before a step; None = run it."""
+    if agent == "End-to-end trace" and not any(f["happened"] for f in load("risk/BGL.json")["forecasts"]):
+        return "no forecast came true, nothing to trace"
+    if agent == "Pipeline publish":
+        if "--publish" not in argv:
+            return "not asked (add --publish)"
+        if not kafka_up():
+            return "Kafka is not running"
+    return None
+
+
+def build_graph(steps, argv, run=lambda cmd: subprocess.run([sys.executable, *cmd], cwd=ROOT).returncode == 0, save=True):
+    """one LangGraph node per agent. A node runs or skips its agent, records what happened, and the graph carries on:
+    a failed step leaves its last good output for the agents after it."""
+    graph = StateGraph(State)
+    names = []
+
+    def node(agent, does, section, cmd, count):
+        def step(state):
+            print(f"-> {agent}: {does}", flush=True)
+            why = skip_reason(agent, argv)
+            ok, seconds = True, None
+            if why:
+                out = f"skipped: {why}"
+            else:
+                t0 = time.time()
+                ok = cmd is None or run(cmd)
+                seconds = round(time.time() - t0, 1) if cmd else None
+                try:
+                    out = count()
+                except Exception as e:                               # no output at all
+                    out, ok = f"no output ({type(e).__name__})", False
+                if not ok:
+                    out = f"FAILED; showing the last good output: {out}"
+            row = dict(agent=agent, does=does, section=section, output=out, seconds=seconds, ok=ok, skipped=bool(why),
+                       ran_at=time.strftime("%Y-%m-%d %H:%M"))
+            done = state["done"] + [row]
+            if save:
+                json.dump(done, open(OUT / "workflow.json", "w", encoding="utf-8"))
+            print(f"   {out}" + (f" ({seconds} s)" if seconds else ""), flush=True)
+            return {"done": done}
+        return step
+
+    for spec in steps:
+        graph.add_node(spec[0], node(*spec))
+        names.append(spec[0])
+    graph.add_edge(START, names[0])
+    for a, b in zip(names, names[1:]):
+        graph.add_edge(a, b)
+    graph.add_edge(names[-1], END)
+    return graph.compile()
+
+
+def main(argv):
+    steps = STEPS + [("Pipeline publish", "Kafka -> Elasticsearch", "pipeline", ["pipeline/indexer.py"], lambda: "results indexed")]
+    done = build_graph(steps, argv).invoke({"done": []})["done"]
     return 0 if all(s["ok"] for s in done) else 1
 
 
@@ -180,4 +233,4 @@ if __name__ == "__main__":
         print(s["server"], s["as_of"], "| anomalies:", len(s["anomalies"]["items"]), s["anomalies"]["scope"],
               "| incident:", bool(s["incident"]["item"]), "| outcome:", s["outcome"]["alerts"], "alerts")
     else:
-        raise SystemExit(main())
+        raise SystemExit(main(sys.argv[1:]))

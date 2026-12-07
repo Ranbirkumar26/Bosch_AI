@@ -65,14 +65,14 @@ def main():
     card(s, .5, 3.8, 6, 2.9, "Live path (lab service)", ["collector, detector, predictor, correlator, recommender: separate processes",
                                                       "they exchange messages only through Kafka"])
     card(s, 6.9, 3.8, 6, 2.9, "Batch path (HDFS, OpenStack, BGL)", ["Vector parses and masks, Kafka buffers, Elasticsearch indexes",
-                                                                "agents run in sequence and exchange files"])
+                                                                "LangGraph runs the agents; each node can skip or carry on"])
 
     s = page(deck, "Demo", "1:30-3:30")
     text(s, .6, 1.6, 12, 5, ["1. Live (Kafka): a memory leak. Logs stay normal, the agents warn, the container is killed.",
                              "2. Replay: a sudden crash. No warning, and we do not pretend there is one.",
                              "3. Real BGL case, step by step. Picked because it came true; we say so.",
                              "4. Incidents: about a thousand nodes lose their link to one address within minutes.",
-                             "5. Ask the logs a question; press Confirm or False alarm on a forecast."], 22)
+                             "5. Service health tiles; ask \"What's wrong with my logs?\"; press Confirm or False alarm."], 22)
 
     s = page(deck, "Measured results", "3:30-4:20")
     card(s, .5, 1.5, 4, 5, "Detection (real BGL)", [f"{ev['bursts_flagged']} of {ev['labelled_alert_bursts']} alert bursts flagged",
@@ -86,7 +86,7 @@ def main():
     s = page(deck, "What does not work yet", "4:20-4:45")
     extra = [f"{x['name']}: {x['logs_plus_metrics']['warned_before']} of {x['logs_plus_metrics']['failures']} warned, false alarms {x['logs_plus_metrics']['healthy_runs_with_false_alarm']}"
              for x in lab.get("extra_tests", [])]
-    text(s, .6, 1.6, 12, 5, [f"Forecasting on real BGL is weak: precision {bgl['model']['precision']:.1%}, no warning while a server was still silent.",
+    text(s, .6, 1.6, 12, 5, [f"Forecasting on real BGL is weak: precision {bgl['model']['precision']:.1%}. Many failures give no earlier sign: whole groups of nodes fail at once.",
                              "Lab faults are injected by us on a toy service; real systems are messier.", *extra,
                              "Live streaming covers the lab service only. Reviews are recorded, not yet used to retrain."], 19)
 

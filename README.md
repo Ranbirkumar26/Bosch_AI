@@ -7,7 +7,8 @@ lines. It runs on free or local AI models, and a person decides what to do.
 `DEMO.md` holds the demo script, the measured results and the honest limits. `LogPulse.pptx` is the five-minute deck.
 
 ## What is where
-- `agents/`: log analysis, evaluator, correlation, prediction, recommendation, grader, question answering, live agents
+- `agents/`: log analysis, evaluator, correlation, prediction, recommendation, grader, service health, question
+  answering, live agents. LangGraph orchestrates the workflow (`run_demo.py`) and the question answering (`rag.py`)
 - `training/`: the model training scripts (see `training/README.md`)
 - `pipeline/`: Vector, Kafka, Elasticsearch and Kibana (`docker-compose.yml`), indexer, setup scripts
 - `app/api.py`: backend. `Dashboard_code/*/frontend`: React dashboard
@@ -56,7 +57,11 @@ Create `.env` in the root (never commit it):
         python indexer.py
         cd ..
 
-3. Record the lab runs once (about 30 minutes): `python lab/run_lab.py 8 1 && python lab/run_lab.py 8 9`
+3. Record the lab runs once (about 2 hours), as training, validation and test sets:
+
+        python lab/run_lab.py 8 1 && python lab/run_lab.py 8 9
+        LAB_DIR=lab_quiet LAB_PARALLEL=2 python lab/run_lab.py 8 17
+        LAB_DIR=lab_test LAB_PARALLEL=2 python lab/run_lab.py 8 33
 4. Run every agent: `python agents/run_demo.py --publish`
 5. Dashboard and API: `cd pipeline && docker compose --env-file ../.env up -d app`, then open http://127.0.0.1:8000
 6. Live agents over Kafka: `python agents/live.py memory_leak`

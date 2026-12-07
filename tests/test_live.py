@@ -15,7 +15,7 @@ replay = json.load(open(ROOT / "outputs/risk/Lab.json", encoding="utf-8"))["repl
 for r in replay:
     det, pred, corr, rec = L.Detector(), L.Predictor(), L.Correlator(), L.Recommender()
     risks, incidents, actions = [], [], []
-    for line in (ROOT / "data/lab" / r["file"]).read_text(encoding="utf-8").splitlines():
+    for line in (ROOT / "data/lab_test" / r["file"]).read_text(encoding="utf-8").splitlines():
         for f in det.feed(line):
             incidents += corr.feed(f)
         for m in pred.feed(line):

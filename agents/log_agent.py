@@ -267,7 +267,9 @@ def analyse(name):
         bursts = set(str(t) for t in alerts[alerts >= 50].index)
         flagged = set(f["window_start"] for f in findings if f["type"] != "normal_spike")
         with_alert = set(str(t) for t in alerts.index)
+        quiet = set(f["window_start"] for f in findings if f["type"] == "normal_spike") - flagged
         summary["evaluation"] = dict(
+            normal_spike_windows=len(quiet), normal_spike_windows_with_real_alerts=len(quiet & with_alert),
             labelled_alert_bursts=len(bursts), bursts_flagged=len(bursts & flagged),
             burst_recall=round(len(bursts & flagged) / max(len(bursts), 1), 3), flagged_windows=len(flagged),
             flagged_windows_with_real_alerts=len(flagged & with_alert),

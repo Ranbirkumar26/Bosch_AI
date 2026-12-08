@@ -100,6 +100,7 @@ def evaluate(parts, names):
     thr = P.best_f1_threshold(yv, pv)
     res = P.scores(yt, pt, thr)
     by_kind, false_runs, quiet_runs, alarms, early = {}, 0, 0, [], 0
+    spikes = [0, 0]                                   # harmless bursts: [runs, runs with a false alarm]
     for r in parts["test"]:
         p = lr.predict_proba(sc.transform(matrix(r["f"], names)))[:, 1]
         on = pd.Series((p >= thr) & r["ok"]).rolling(3).sum().ge(3).to_numpy()          # three seconds in a row
@@ -107,6 +108,9 @@ def evaluate(parts, names):
         if r["fail"] is None:
             quiet_runs += 1
             false_runs += bool(on.any())
+            if r["kind"] == "spike":
+                spikes[0] += 1
+                spikes[1] += bool(on.any())
             valid = on
         else:
             # a "warning" raised before the fault even began cannot be about it: it is a false alarm, never a success
@@ -122,7 +126,7 @@ def evaluate(parts, names):
             i = int(np.argmax(valid))
             alarms.append((r, i, float(p[i]), thr, sc, lr))
     raw = dict(tp=round(res["precision"] * res["alarms"]), alarms=res["alarms"], positives=res["positives"], pr_auc=res["pr_auc"],
-               by_kind=by_kind, false_runs=false_runs, quiet_runs=quiet_runs, early=early, model=(sc, lr, thr))
+               by_kind=by_kind, false_runs=false_runs, quiet_runs=quiet_runs, early=early, spikes=spikes, model=(sc, lr, thr))
     return raw, alarms
 
 
@@ -146,6 +150,7 @@ def pool(folds):
                 failures=sum(d["failures"] for d in kinds.values()), warned_before=sum(d["warned"] for d in kinds.values()),
                 median_lead_s=float(np.median(leads)) if leads else None, by_fault=kinds,
                 healthy_runs_with_false_alarm=f"{sum(f['false_runs'] for f in folds)} of {sum(f['quiet_runs'] for f in folds)}",
+                spike_runs_with_false_alarm=f"{sum(f['spikes'][1] for f in folds)} of {sum(f['spikes'][0] for f in folds)}",
                 alarmed_before_fault_began=sum(f["early"] for f in folds))
 
 

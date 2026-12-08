@@ -154,3 +154,16 @@ Person E (Evaluator) is now covered by us; nothing is waiting to be merged.
 - Service health and risk: tiles under the agent strip (status covers the last 7 days of the data).
 - Agent framework: LangGraph runs the workflow (`agents/run_demo.py`) and the question answering (`agents/rag.py`).
   The live agents are separate processes talking over Kafka. CrewAI is not used.
+
+## The brief: scenarios, data, scope
+Show it in Evaluator > "Brief coverage" (`agents/coverage.py` reads every number from `outputs/`).
+- Errors rising before a failure: partial. The lab shows it; the real BGL forecast is weak.
+- CPU/memory rising: covered in the lab, with faults we injected.
+- One root cause behind many services: covered on scripted incidents; real logs have no root-cause labels.
+- Response-time spike before an outage: covered in the lab.
+- Normal spikes versus anomalies: partial. 33 quiet BGL volume spikes, 1 held real alerts; 2 of 8 lab bursts raised a
+  false alarm.
+- Data: HDFS (2,000-line sample for the log agent, full set for team model C), BGL (400,000 lines), OpenStack. None of
+  them has CPU or memory readings.
+- Out of scope, kept out: monitoring platform, Dynatrace/Grafana, production link, Kubernetes, shared infrastructure.
+

@@ -278,6 +278,47 @@ function Scorecard() {
   );
 }
 
+type Coverage = {
+  scenarios: { name: string; status: string; number: string; data: string; section: string }[];
+  datasets: { name: string; kind: string; metrics: string; known_failures: string; lines?: number; period?: string[]; components?: number; warnings?: number; errors?: number }[];
+  scope: { item: string; what: string }[];
+};
+
+function BriefCoverage() {
+  const c = useApi<Coverage>("/api/coverage");
+  if (!c?.scenarios) return null;
+  return (
+    <div className={`${inner} mb-3 text-sm`}>
+      <b>Brief coverage: the five scenarios</b>
+      <ul className="mt-1 grid gap-1">
+        {c.scenarios.map((s) => (
+          <li key={s.name}>
+            <button type="button" className="text-left" onClick={() => document.getElementById(s.section)?.scrollIntoView({ behavior: "smooth" })}>
+              <span aria-hidden="true" style={{ color: s.status === "covered" ? "var(--accent)" : "var(--warn)" }}>● </span>
+              <b>{s.name}</b> ({s.status}): {s.number} <span className="text-xs text-[var(--muted)]">[{s.data}]</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <details className="mt-2">
+        <summary className="cursor-pointer">Datasets and what was kept out of scope</summary>
+        <ul className="mt-1 grid gap-1 text-xs">
+          {c.datasets.map((d) => (
+            <li key={d.name}>
+              <b>{d.name}</b>: {d.kind}.
+              {d.period ? ` ${d.lines?.toLocaleString()} lines, ${d.period[0]} to ${d.period[1]}, ${d.components} components, ${d.warnings?.toLocaleString()} warnings, ${d.errors?.toLocaleString()} errors.` : ""}
+              {" "}CPU/memory: {d.metrics}. Known failures: {d.known_failures}.
+            </li>
+          ))}
+          {c.scope.map((s) => (
+            <li key={s.item}><b>Out of scope: {s.item}:</b> {s.what}.</li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 export function Evaluator({ dataset }: { dataset: DatasetId }) {
   const data = useApi<{ trust: Trust[]; diagnoses: Diag[] }>("/api/diagnoses");
   if (!data) return null;
@@ -285,6 +326,7 @@ export function Evaluator({ dataset }: { dataset: DatasetId }) {
   return (
     <Section title="Evaluator Agent: diagnoses" hint="first version: weighs agents by test results, never mixes datasets, cites lines">
       <Scorecard />
+      <BriefCoverage />
       <div className="mb-3 flex flex-wrap gap-2 text-xs">
         {data.trust.map((t) => (
           <span className={inner} key={t.agent} style={{ opacity: t.used ? 1 : 0.55 }}>

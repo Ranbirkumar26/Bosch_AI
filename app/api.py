@@ -340,6 +340,11 @@ def scorecard():
     return _metrics(OUT / "scorecard.json") or {}
 
 
+@app.get("/api/coverage")
+def coverage():
+    return _metrics(OUT / "coverage.json") or {}
+
+
 class Ask(BaseModel):
     question: str = Field(min_length=3, max_length=300)
     dataset: str | None = None

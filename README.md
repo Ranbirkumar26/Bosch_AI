@@ -19,6 +19,11 @@ lines. It runs on free or local AI models, and a person decides what to do.
 Datasets, model outputs, trained models and the `.env` file. A fresh clone shows nothing until you add the data and run
 the steps below.
 
+## Out of scope, and kept out
+- No full monitoring platform. Kafka, Elasticsearch and Kibana are a single-node local store for the demo.
+- No Dynatrace or Grafana integration, no production connection, no Kubernetes or multi-cluster setup.
+- Nothing touches shared infrastructure: every port binds to 127.0.0.1.
+
 ## Setup
 Needs Python 3.12, Node 22, Docker Desktop, and (optional) Ollama with `qwen2.5:7b-instruct`.
 

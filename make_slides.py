@@ -67,14 +67,14 @@ def main():
     card(s, 6.9, 3.8, 6, 2.9, "Batch path (HDFS, OpenStack, BGL)", ["Vector parses and masks, Kafka buffers, Elasticsearch indexes",
                                                                 "LangGraph runs the agents; each node can skip or carry on"])
 
-    s = page(deck, "Demo", "1:30-3:30")
+    s = page(deck, "Demo", "1:30-3:20")
     text(s, .6, 1.6, 12, 5, ["1. Live (Kafka): a memory leak. Logs stay normal, the agents warn, the container is killed.",
                              "2. Replay: a sudden crash. No warning, and we do not pretend there is one.",
                              "3. Real BGL case, step by step. Picked because it came true; we say so.",
                              "4. Incidents: about a thousand nodes lose their link to one address within minutes.",
                              "5. Service health tiles; ask \"What's wrong with my logs?\"; press Confirm or False alarm."], 22)
 
-    s = page(deck, "Measured results", "3:30-4:20")
+    s = page(deck, "Measured results", "3:20-4:05")
     card(s, .5, 1.5, 4, 5, "Detection (real BGL)", [f"{ev['bursts_flagged']} of {ev['labelled_alert_bursts']} alert bursts flagged",
                                                     f"{ev['precision']:.0%} of flagged windows hold real alerts (all windows: {ev['share_of_all_windows_with_alerts']:.0%})"], 18)
     card(s, 4.7, 1.5, 4, 5, "Prediction with CPU and memory", [f"{m['warned_before']} of {m['failures']} lab failures warned in advance",
@@ -83,18 +83,22 @@ def main():
     card(s, 8.9, 1.5, 4, 5, "Correlation (synthetic)", [f"{corr['root_cause_correct']} of {corr['incidents']} scripted incidents: right root cause",
                                                        f"with only links found in real logs: {corr['dependencies']['learned_only']['root_cause_correct']} of {corr['incidents']}"], 18)
 
-    s = page(deck, "What does not work yet", "4:20-4:45")
+    cov = load("coverage.json")
+    s = page(deck, "The brief: scenarios, data, scope", "4:05-4:35")
+    text(s, .6, 1.4, 12.1, 4.6, [f"{x['name']} ({x['status']}): {x['number']}" for x in cov["scenarios"]], 17)
+    text(s, .6, 5.9, 12.1, 1.4, ["Data: HDFS, BGL, OpenStack (labels, timestamps, components). None has CPU or memory readings: those come from our lab.",
+                                 "Out of scope, kept out: monitoring platform, Dynatrace/Grafana, production, Kubernetes, shared systems."], 14, ACCENT)
+
+    s = page(deck, "What does not work yet", "4:35-4:50")
     extra = [f"{x['name']}: {x['logs_plus_metrics']['warned_before']} of {x['logs_plus_metrics']['failures']} warned, false alarms {x['logs_plus_metrics']['healthy_runs_with_false_alarm']}"
              for x in lab.get("extra_tests", [])]
     text(s, .6, 1.6, 12, 5, [f"Forecasting on real BGL is weak: precision {bgl['model']['precision']:.1%}. Many failures give no earlier sign: whole groups of nodes fail at once.",
                              "Lab faults are injected by us on a toy service; real systems are messier.", *extra,
                              "Live streaming covers the lab service only. Reviews are recorded, not yet used to retrain."], 19)
 
-    s = page(deck, "Next steps", "4:45-5:00")
+    s = page(deck, "Next steps", "4:50-5:00")
     text(s, .6, 1.6, 12, 5, ["Real metrics next to real logs, from a running system.",
-                             "Use human reviews to set alarm thresholds.",
-                             "Stream the large datasets through the live agents.",
-                             "TLS and a multi-node cluster before any production use."], 22)
+                             "Use human reviews to set alarm thresholds."], 22)
     deck.save(ROOT / "LogPulse.pptx")
     print("wrote LogPulse.pptx,", len(deck.slides.__iter__.__self__._sldIdLst), "slides")
 

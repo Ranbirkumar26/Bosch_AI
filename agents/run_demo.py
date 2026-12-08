@@ -141,6 +141,11 @@ def count_grader():
     return f"{len(c['scores'])} scores, {bad} below baseline" + ("; drift flagged" if c["drift"] and c["drift"]["drifted"] else "")
 
 
+def count_coverage():
+    rows = load("coverage.json")["scenarios"]
+    return f"{sum(r['status'] == 'covered' for r in rows)} of {len(rows)} scenarios covered, {sum(r['status'] == 'partial' for r in rows)} partial"
+
+
 def count_story():
     s = load("story_BGL.json")
     return f"{s['server']}: " + ("failure came true" if s["outcome"]["failed"] else "no failure followed")
@@ -155,6 +160,7 @@ STEPS = [
     ("Prediction (CPU/memory)", "same, with real container readings", "end-to-end", ["agents/prediction_lab.py"], count_lab),
     ("Recommendation Agent", "suggests actions (runs inside the two above)", "risk", None, count_actions),
     ("Grader", "checks scores, human verdicts and drift", "evaluator", ["agents/grader.py"], count_grader),
+    ("Brief coverage", "matches results to the assignment", "evaluator", ["agents/coverage.py"], count_coverage),
     ("End-to-end trace", "follows one real case through all agents", "end-to-end", ["agents/run_demo.py", "--story"], count_story),
 ]
 

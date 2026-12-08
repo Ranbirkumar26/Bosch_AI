@@ -10,3 +10,6 @@ drain3==0.9.11
 kafka-python==3.0.13
 langgraph==1.2.25
 langchain-core==1.9.2
+polars>=1.0
+duckdb>=1.0
+tzdata

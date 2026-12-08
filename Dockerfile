@@ -13,6 +13,8 @@ RUN pip install --no-cache-dir -r requirements-app.txt
 COPY agents agents
 COPY app app
 COPY training training
+COPY evaluation evaluation
+COPY vendor vendor
 COPY Dashboard_code/01a24f45-2bd9-7643-80c9-febe689ba1bd/backend Dashboard_code/01a24f45-2bd9-7643-80c9-febe689ba1bd/backend
 COPY --from=web /web/dist /app/web
 ENV DASHBOARD_DIST=/app/web PYTHONDONTWRITEBYTECODE=1

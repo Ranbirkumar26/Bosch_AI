@@ -249,7 +249,47 @@ def team_signals_hdfs():
     return out
 
 
-TEAM = {"BGL": team_signals_bgl, "HDFS": team_signals_hdfs}
+def team_signals_agent2(before=None):
+    """Agent 2 (per-rack anomaly detector, agents/agent2_bridge.py): one signal per alert; server = the rack."""
+    if not trusted("E_bgl_rack") or not (E.OUT / "E_bgl_rack_signals.json").exists():
+        return []
+    out = []
+    for a in json.load(open(E.OUT / "E_bgl_rack_signals.json", encoding="utf-8")):
+        start = pd.Timestamp(a["start"])
+        if before is not None and start >= before:
+            continue
+        texts = [l["text"] for l in a["lines"]] or a["top_templates"]
+        cat, issue, cause = meaning_of(texts, a["top_templates"][0] if a["top_templates"] else "Unusual errors on this rack")
+        why = {"error_ratio": "share of error lines jumped", "rare_templates": "rare messages appeared",
+               "new_templates": "never-seen messages appeared"}.get(a["signal"], a["signal"])
+        out.append(dict(dataset="BGL", start=start, end=pd.Timestamp(a["end"]), server=a["rack"], service=a["rack"],
+                        category=cat, entities={m for t in texts for m in ENTITY.findall(t)}, strength=float(min(a["z"], 50)),
+                        severity="High" if a["level"] == "serious" else "Medium", lines=a["lines"][:5],
+                        what=f"{a['level']} alert on rack {a['rack']}: {why} ({a['observed']:g} vs usual {a['baseline']:g})",
+                        meaning=cause, source="Agent 2 (rack)"))
+    return out
+
+
+def team_signals_boot():
+    """Killerhunks' slow-boot detector (agents/openstack_boot_bridge.py): one signal per VM whose boot was too slow."""
+    if not trusted("F_openstack_boot"):
+        return []
+    out = []
+    for f in flagged("F_openstack_boot"):
+        ev = f["evidence"]
+        out.append(dict(dataset="OpenStack", start=pd.Timestamp(f["ts_start"]), end=pd.Timestamp(f["ts_end"]),
+                        server="nova-compute", service="nova-compute", category="virtualisation", entities={f["unit_id"]},
+                        strength=20.0, severity="High",
+                        lines=[dict(file=f["file"], lineStart=e["line"], lineEnd=e["line"], timestamp=f["ts_start"],
+                                    service="nova-compute", severity="INFO", text=e["text"]) for e in ev],
+                        what=f"VM {f['unit_id'][:8]} booted too slowly: {ev[0]['note'] if ev else ''}",
+                        meaning="The hypervisor took far longer than usual to boot this VM; it later failed in the healthy runs' terms.",
+                        source="Slow-boot detector (Killerhunks)"))
+    return out
+
+
+TEAM = {"BGL": lambda before=None: team_signals_bgl(before) + team_signals_agent2(before),
+        "HDFS": team_signals_hdfs, "OpenStack": team_signals_boot}
 
 
 def correlate(signals, gap, dataset):
@@ -285,7 +325,11 @@ def score_synthetic():
 
 if __name__ == "__main__":
     for name in ("BGL", "OpenStack", "HDFS", "Synthetic"):
-        sig, gap = synth_signals() if name == "Synthetic" else log_signals(name)
+        try:
+            sig, gap = synth_signals() if name == "Synthetic" else log_signals(name)
+        except FileNotFoundError as e:                       # a missing upstream output skips that dataset, not the agent
+            print(f"{name}: skipped, input missing ({Path(e.filename).name})")
+            continue
         sig += TEAM[name]() if name in TEAM else []
         incs = correlate(sig, gap, name)
         json.dump(incs, open(OUT / f"{name}.json", "w", encoding="utf-8"), default=str)

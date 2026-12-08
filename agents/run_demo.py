@@ -112,6 +112,19 @@ def count_logs():
     return f"{sum(sum(x['findings_by_type'].values()) for x in s):,} anomalies in {sum(x['lines'] for x in s):,} lines"
 
 
+def count_agent2():
+    m = load("E_bgl_rack_metrics.json")
+    base = m["n_pos"] / m["n"]
+    return (f"{sum(1 for _ in open(OUT / 'E_bgl_rack_findings.jsonl', encoding='utf-8')):,} rack alerts on full BGL; "
+            f"skill {(m['pr_auc'] - base) / (1 - base):.2f}")
+
+
+def count_boot():
+    m = load("F_openstack_boot_metrics.json")
+    return (f"{round(m['recall'] * m['n_pos'])} of {m['n_pos']} failed VMs caught, "
+            f"{m['false_alarms_unseen_healthy_run']} false alarms on an unseen healthy run")
+
+
 def count_eval():
     return f"{sum(1 for _ in open(OUT / 'diagnoses.jsonl', encoding='utf-8'))} diagnoses"
 
@@ -154,6 +167,8 @@ def count_story():
 # (agent, what it does, section of the dashboard, script and arguments, how to count its output)
 STEPS = [
     ("Log Analysis Agent", "reads raw logs, flags anomalies", "anomalies", ["agents/log_agent.py"], count_logs),
+    ("Anomaly Agent (rack)", "per-rack 5-minute anomalies on full BGL", "anomalies", ["agents/agent2_bridge.py"], count_agent2),
+    ("Slow-boot Agent", "OpenStack VMs that boot too slowly", "anomalies", ["agents/openstack_boot_bridge.py"], count_boot),
     ("Evaluator Agent", "weighs the team's models", "evaluator", ["agents/evaluator.py", "--llm"], count_eval),
     ("Correlation Agent", "groups alarms into incidents", "incidents", ["agents/correlation.py"], count_corr),
     ("Prediction Agent", "forecasts failures", "risk", ["agents/prediction.py"], count_pred),

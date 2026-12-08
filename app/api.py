@@ -168,7 +168,17 @@ def models():
     add("C", "PCA baseline", "HDFS", "block session", OUT / "C_hdfs_pca_metrics.json", "catches all, more false alarms")
     add("D", "line classifier", "BGL, all 4.7M lines", "single line", OUT / "D_bgl_line_metrics.json",
         "misses alert types never seen in training")
+    add("E", "per-rack robust z (Agent 2)", "BGL, all 4.7M lines", "rack x 5 min", OUT / "E_bgl_rack_metrics.json",
+        "no labels used; per failure moment: 86% caught, 46% of alerts right (69% for serious), 15x random")
+    add("F", "VM phase timing (Killerhunks)", "OpenStack raw", "VM session", OUT / "F_openstack_boot_metrics.json",
+        "only 4 labelled failures; 0 false alarms on an unseen healthy run")
     return rows
+
+
+@app.get("/api/compare")
+def compare():
+    """BGL: three teams' detectors on the same full data, same test period, same evaluator (analysis/compare_teams.py)."""
+    return _metrics(OUT / "team_comparison" / "comparison.json") or {}
 
 
 @app.get("/api/bgl_lines")

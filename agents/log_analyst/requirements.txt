@@ -1,0 +1,10 @@
+pandas>=2.2
+numpy>=1.26
+matplotlib>=3.8
+drain3>=0.9.11        # optional: a built-in MiniDrain is used if missing
+pyarrow>=15           # required: Parquet hand-off files
+duckdb>=1.0           # for store.py
+polars>=1.0           # optional: what the downstream agents use to read the files
+fastapi>=0.110        # optional: only for api/main.py
+uvicorn>=0.29         # optional: only for api/main.py
+pytest>=8

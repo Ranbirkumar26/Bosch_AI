@@ -24,7 +24,11 @@ from explain import explain_diagnosis  # noqa: E402
 
 # findings file stem -> metrics name (agent name inside the file can differ from the metrics file)
 REG = {"A_openstack_seq_kalaki": "A_openstack_seq_kalaki", "A_openstack_seq": "A_openstack_seq",
-       "B_openstack_ts": "B_ts_iforest", "B_synth_ts": "B_synth_iforest", "C_hdfs_pca": "C_hdfs_pca", "C_hdfs_lstm": "C_hdfs_lstm", "D_bgl_line": "D_bgl_line"}
+       "B_openstack_ts": "B_ts_iforest", "B_synth_ts": "B_synth_iforest", "C_hdfs_pca": "C_hdfs_pca", "C_hdfs_lstm": "C_hdfs_lstm", "D_bgl_line": "D_bgl_line",
+       # merged in (agents/agent2_bridge.py, agents/openstack_boot_bridge.py): they cite their own raw lines
+       "E_bgl_rack": "E_bgl_rack", "F_openstack_boot": "F_openstack_boot"}
+SELF_CITED = {"E_bgl_rack", "F_openstack_boot"}
+ROOT_DIR = Path(__file__).resolve().parents[1]
 MIN_W = 0.10          # agents below this skill are shown but never fused (e.g. loghub sequences: ceiling)
 ACTIONS = {"cpu": "scale out compute / evict noisy workloads", "mem": "free memory, check leaks, restart the service if it keeps growing",
            "latency_ms": "add workers or shed load, check DB connection pool", "errors": "inspect service logs, restart if errors persist"}
@@ -81,7 +85,7 @@ def table(name):
 def localise(c):
     """Delegate: fetch the ORIGINAL lines for a candidate and rank by template rarity. Returns [] when no line map exists."""
     f = c["findings"][0]
-    if f.level == "line":
+    if f.level == "line" or f.agent in SELF_CITED:
         return [dict(file=f.file, line=e["line"], text=e["text"], rarity=None) for e in f.evidence if e.get("line")]
     if f.level == "session" and f.dataset == "openstack":            # A (Kalaki): event position -> original line
         t = table("session_lines_kalaki.parquet")
@@ -154,11 +158,27 @@ def narrative(c, lines):
     return f"{c['dataset']} {c['level']} {c['unit']} flagged by {', '.join(c['agents'])} (score {c['score']:.2f}).{rc}{dis} Suggested action: {act}."
 
 
+_raw = {}
+
+
+def raw_line_ok(file, n, text):
+    """the cited line exists in the raw OpenStack file and its message matches what the finding quotes"""
+    p = ROOT_DIR / "data" / "raw" / "openstack" / str(file)
+    if not p.exists():
+        return False
+    if file not in _raw:
+        _raw[file] = open(p, encoding="utf-8", errors="replace").read().splitlines()
+    msg = text.split(": ", 1)[-1][:60]
+    return 0 < n <= len(_raw[file]) and msg in _raw[file][n - 1]
+
+
 def validate(d):
     """every cited line must exist in its source table"""
     for l in d["lines"]:
         if l["file"] == "synth_logs.parquet":
             t = table("synth_logs.parquet"); ok = t is not None and (t.line_no == l["line"]).any()
+        elif d["dataset"] == "openstack" and set(d["agents"]) & SELF_CITED:
+            ok = raw_line_ok(l["file"], l["line"], l["text"])
         elif d["dataset"] == "openstack":
             ok = any(t is not None and ((t.file == l["file"]) & (t.line_no == l["line"])).any()
                      for t in (table("openstack_parsed.parquet"), table("session_lines_kalaki.parquet")))
